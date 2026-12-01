@@ -1,4 +1,14 @@
 // Small formatters and parsers shared by the panels.
+// LAN HTTP pages have getRandomValues, but randomUUID requires a secure context.
+export function randomUUID() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export const hz = value => !value ? '—' : value >= 100 ? `${Math.round(value)} Hz` : value >= 10 ? `${value.toFixed(0)} Hz` : `${value.toFixed(1)} Hz`;
 
 export function bytes(value, suffix = '') {

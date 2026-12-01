@@ -1,4 +1,5 @@
 import {gateway} from './gateway.js';
+import {randomUUID} from '../util.js';
 
 export function rate(previous, current, seconds) {
   return Number.isFinite(previous) && Number.isFinite(current) && current >= previous && seconds > 0 ? (current - previous) / seconds : null;
@@ -20,7 +21,7 @@ export async function withDeadline(promise, milliseconds) {
 // Sampling and uploads run outside the XR animation callback, with at most one request in flight.
 export class Diagnostics extends EventTarget {
   constructor(app) {
-    super(); this.app = app; this.id = crypto.randomUUID(); this.clients = []; this.latest = null;
+    super(); this.app = app; this.id = randomUUID(); this.clients = []; this.latest = null;
     this.watches = new Map(); this.previous = new Map(); this.intervals = []; this.lastFrame = null;
     this.lastSample = performance.now(); this.stopped = false; this.generation = 0;
     this.timer = setTimeout(() => this.sample(), 2000);
