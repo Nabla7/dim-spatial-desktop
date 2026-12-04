@@ -115,9 +115,9 @@ const meshCache = {
 const TRIANGLE_BUDGET = /OculusBrowser|Quest|Pico|Android/i.test(navigator.userAgent) ? 600_000 : 8_000_000;
 
 export class RobotLayer extends Layer {
-  constructor(layers, {files, request}) {
+  constructor(layers, {files, request, hardware = false}) {
     super(layers, {kind: 'robot', label: 'Robot model', topic: files, glyph: 'robot'});
-    this.requestTopic = request; this.links = new Map(); this.pending = new Map(); this.queue = [];
+    this.hardware = hardware; this.requestTopic = request; this.links = new Map(); this.pending = new Map(); this.queue = [];
     this.style = 'holo'; this.model = null; this.models = new Map(); this.asked = new Set(); this.loaded = 0; this.total = 0;
     this.uniforms = {time: {value: 0}}; this.materials = []; this.triangles = 0; this.wanted = new Set(); this.tries = new Map(); this.sizes = new Set(); this.jointLimits = {};
     this.usdAssets = new Map(); this.usdLoading = false; this.generation = 0;
@@ -174,7 +174,10 @@ export class RobotLayer extends Layer {
     this.listenForFiles(owed || now - (this.idleSince || 0) < 3000);
     if (!this.files) { this.touch(); return; }
     if (!this.model && !this.usdLoading) {
-      if (now - (this.lastAsk || 0) > 2500) { this.ask('*.urdf'); this.ask('*.usda'); }
+      if (now - (this.lastAsk || 0) > 2500) {
+        if (this.hardware) this.ask('root.usda');
+        else { this.ask('*.urdf'); this.ask('*.usda'); }
+      }
       return;
     }
     for (const name of this.names || []) if (!this.asked.has(name)) { this.asked.add(name); this.wanted.add(`${name}.urdf`); }
@@ -194,7 +197,7 @@ export class RobotLayer extends Layer {
   }
 
   receive(file) {
-    if (/\.(usd|usda)$/.test(file.uri)) {
+    if (file.data.length && /\.(usd|usda)$/.test(file.uri) && !this.usdAssets.has(file.uri)) {
       this.pending.delete(file.uri);
       if (this.model || this.usdLoading) return;
       this.usdLoading = true;
@@ -286,6 +289,7 @@ export class RobotLayer extends Layer {
   // "*.urdf" is answered with one model. A UrdfManager given several (a robot and the room it stands in)
   // is asked for each by name, and the names are in the blueprint's config as the gateway reads it.
   async findModels() {
+    if (this.hardware) { this.names = []; return; }
     const blueprint = this.layers.app.blueprint, owner = this.topic.writers[0];
     if (this.names || !owner) return;
     this.names = [];

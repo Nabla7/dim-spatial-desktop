@@ -3,6 +3,7 @@
 // only while it is shown, so a hidden camera or cloud costs no bandwidth.
 import * as THREE from 'three';
 import {TfTree} from './tf.js';
+import {modelRequest} from '../data/hardware-models.js';
 import {Feeds} from './feeds.js';
 import {CloudLayer} from './viz/cloud.js';
 import {RgbdLayer, CameraLayer} from './viz/rgbd.js';
@@ -89,8 +90,8 @@ export class Layers extends EventTarget {
       else if (topic.type === 'nav_msgs.Path') add(topic.key, () => new PathLayer(this, topic), true);
       else if (topic.type === 'nav_msgs.OccupancyGrid') add(topic.key, () => new GridLayer(this, topic), true);
       else if (topic.type === 'files.File') {
-        const request = topics.find(other => other.type === 'std_msgs.String' && /render_file_request$/.test(other.topic));
-        if (request) add(topic.key, () => new RobotLayer(this, {files: topic, request}), true);
+        const provider = modelRequest(blueprint, topic);
+        if (provider) add(topic.key, () => new RobotLayer(this, {files: topic, ...provider}), true);
       }
     }
     const tfTopics = topics.filter(topic => topic.type === 'tf2_msgs.TFMessage');

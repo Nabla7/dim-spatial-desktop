@@ -7,12 +7,14 @@ app's cache; published asset names are never treated as paths on this machine.
 import hashlib
 import json
 from pathlib import Path
+import posixpath
 import sys
 
 import numpy as np
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics, UsdUtils
 
 from derive import Glb, geometry
+from dimos.utils.usd_utils.frames import world_frame_prims
 
 
 def asset_key(name: str) -> str:
@@ -30,28 +32,54 @@ def is_collision(prim: Usd.Prim) -> bool:
 
 
 def prepare(folder: Path) -> tuple[Usd.Stage | None, dict]:
-    source = Sdf.Layer.FindOrOpen(str(folder / "source.usda"))
-    if source is None:
-        raise ValueError("the model is not a readable USD layer")
-    layer = Sdf.Layer.CreateAnonymous()
-    layer.TransferContent(source)
+    """Resolve layered hardware files in the cache, requesting dependencies in rounds.
+
+    Published names are logical asset identifiers. Even absolute names from an
+    older provider are hashed; none is ever opened as a local filesystem path.
+    """
+    staged = folder / "staged"
+    staged.mkdir(exist_ok=True)
     assets = {}
+    visited = set()
+    missing = []
 
-    def local(name: str) -> str:
-        if not name:
-            return name
-        key = asset_key(name)
-        assets[name] = key
-        return str(folder / "assets" / key)
+    def rewrite(name: str, source_path: Path) -> Path:
+        destination = staged / (asset_key(name) if name else "root.usda")
+        if name in visited:
+            return destination
+        visited.add(name)
+        source = Sdf.Layer.FindOrOpen(str(source_path))
+        if source is None:
+            raise ValueError(f"the model asset {name!r} is not a readable USD layer")
+        source.Reload()
+        layer = Sdf.Layer.CreateAnonymous()
+        layer.TransferContent(source)
 
-    UsdUtils.ModifyAssetPaths(layer, local)
-    missing = [{"name": name, "key": key} for name, key in assets.items()
-               if not (folder / "assets" / key).is_file()]
-    report = {"assets": missing, "ready": False}
+        def local(authored: str) -> str:
+            if not authored:
+                return authored
+            logical = posixpath.normpath(posixpath.join(posixpath.dirname(name), authored))
+            key = asset_key(logical)
+            assets[logical] = key
+            cached = folder / "assets" / key
+            usd = Path(logical).suffix.lower() in (".usd", ".usda", ".usdc")
+            target = staged / key if usd else cached
+            if not cached.is_file():
+                missing.append({"name": logical, "key": key})
+            elif usd:
+                rewrite(logical, cached)
+            return str(target)
+
+        UsdUtils.ModifyAssetPaths(layer, local)
+        layer.Export(str(destination))
+        return destination
+
+    root = rewrite("", folder / "source.usda")
     (folder / "assets.json").write_text(json.dumps(assets))
+    report = {"assets": list({item["name"]: item for item in missing}.values()), "ready": False}
     if missing:
         return None, report
-    return Usd.Stage.Open(layer), report
+    return Usd.Stage.Open(str(root)), report
 
 
 def derive_live(folder: Path) -> dict:
@@ -61,6 +89,7 @@ def derive_live(folder: Path) -> dict:
     if UsdGeom.GetStageUpAxis(stage) != UsdGeom.Tokens.z or not np.isclose(UsdGeom.GetStageMetersPerUnit(stage), 1):
         raise ValueError("live TF models must use metres and z up")
     transforms = UsdGeom.XformCache()
+    named_frames = {"/" + path: name for name, path in world_frame_prims(stage).items()}
     glb = Glb(folder, 1024)
     frames = []
     # Match sim2's optical geometry: a body's visual shapes take precedence over its collision hulls.
@@ -85,7 +114,7 @@ def derive_live(folder: Path) -> dict:
         shape = geometry(prim, transforms, textured)
         if shape is None:
             continue
-        frame = (body.GetDisplayName() or body.GetName()) if body else ""
+        frame = named_frames.get(str(body.GetPath()), body.GetDisplayName() or body.GetName()) if body else ""
         if body:
             inverse = np.linalg.inv(np.array(transforms.GetLocalToWorldTransform(body)))
             shape["position"] = (shape["position"] @ inverse[:3, :3] + inverse[3, :3]).astype(np.float32)
