@@ -221,8 +221,8 @@ export class Scenes {
   #state(scene: Scene) { return `${this.#store}/state/${scene.id}`; }
 
   // -- the Python that reads scenes -----------------------------------------------------------------------
-  // A scene is read with OpenUSD and compiled with MuJoCo's USD importer. Desktop's own dimos may have
-  // neither, so the checkouts beside it are asked too, and one that also has sim2's loader is preferred.
+  // Prefer the checkout Desktop actually runs. A cached reader from another
+  // checkout must not shadow a newly selected runtime and its hardware schemas.
   #python(): Promise<Runtime> {
     this.#runtime ??= (async () => {
       const probe = async (runtime: Runtime): Promise<string | null> => {
@@ -234,6 +234,12 @@ export class Scenes {
       };
       const named = Deno.env.get("DIMOS_SCENES_PYTHON");
       if (named) return { python: named, cwd: dirname(dirname(dirname(named))) };
+      const declared = this.#app.dimosPython ?? (this.#app.dimosDir ? `${this.#app.dimosDir}/.venv/bin/python` : null);
+      if (declared) {
+        const runtime = {python: declared, cwd: this.#app.dimosDir ?? "/"};
+        if (await probe(runtime)) return runtime;
+        throw new Error("Desktop's selected DimOS environment needs the scene and sim extras to read USD models");
+      }
       const kept = this.#app.dataDir ? await readJson(`${this.#store}/runtime.json`) : null;
       if (kept?.python && await exists(kept.python)) return { python: kept.python, cwd: kept.cwd };
       const candidates: Runtime[] = [];
