@@ -116,7 +116,14 @@ export class Layers extends EventTarget {
   frameAll() {
     const box = new THREE.Box3(), robot = this.robotPosition();
     // The lowest link is a wheel's or a foot's centre: the floor is a little under it.
-    if (robot) box.setFromCenterAndSize(robot, new THREE.Vector3(5, 5, 0)).min.z = robot.z - 0.08;
+    if (robot) {
+      const model = [...this.layers.values()].find(layer => layer.kind === 'robot' && layer.visible && layer.position?.());
+      const bounds = model?.bounds?.(), size = bounds?.getSize(new THREE.Vector3());
+      // Frame the measured model, including its height, rather than giving every
+      // robot five metres of empty table. Keep the floor at the lowest link.
+      const span = size ? Math.max(size.x, size.y, size.z, 1) * 1.3 : 5;
+      box.setFromCenterAndSize(robot, new THREE.Vector3(span, span, 0)).min.z = robot.z - 0.08;
+    }
     else {
       for (const layer of this.layers.values()) if (layer.visible && layer.bounds) { const bounds = layer.bounds(); if (bounds && !bounds.isEmpty()) box.union(bounds); }
       if (box.isEmpty()) return false;
