@@ -1,6 +1,7 @@
 // The backend owns calibration math, quality checks, persistence and robot holds.
 // This client only selects the source, requests captures and displays the protocol.
 import {gateway} from './gateway.js';
+import {uuid} from '../uuid.js';
 
 export function calibrationProvider(module) {
   const names = new Set(module?.rpcs.map(rpc => rpc.name) || []);
@@ -80,7 +81,7 @@ export class ArmCalibrationUI {
       const b = this.xr.binding;
       await c.claim([b.pose.key, b.joy.key, b.head?.key, b.pad?.key].filter(Boolean));
       if (c.lease.status !== 'held') throw new Error(c.lease.reason || 'Could not acquire the controls');
-      this.xr.stop(); this.session = crypto.randomUUID();
+      this.xr.stop(); this.session = uuid();
       await this.call('begin_arm_calibration', {name: this.name, ...this.identity, session: this.session});
       await this.xr.start({calibrating: true});
       if (!this.xr.enabled) throw new Error(this.xr.error || 'Could not start tracked input');
@@ -91,7 +92,7 @@ export class ArmCalibrationUI {
     if (!this.inputsReady) throw new Error('Waiting for both tracked hands or controllers.');
     await this.refresh();
     if (!this.compatible.some(p => p.id === this.selected)) throw new Error('Choose a calibration for this input method, or open CALIBRATION to create one.');
-    this.session = crypto.randomUUID();
+    this.session = uuid();
     await this.call('activate_arm_calibration', {profile_id: this.selected, ...this.identity, session: this.session});
   }
   capture(stage, now = performance.now()) {
