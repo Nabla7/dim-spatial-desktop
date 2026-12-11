@@ -103,8 +103,13 @@ export class XRControls {
       ? this.handEngagement : SIDES.some(side => this.hands[side].engaged));
   }
   get available() { return !!this.binding; }
-  get inputActive() { return !!(this.controls.app.nativeInput?.active || this.controls.app.xr.presenting); }
-  get inputSession() { return this.controls.app.nativeInput?.connected ? this.controls.app.nativeInput.session : this.controls.app.xr.session; }
+  get inputActive() {
+    const native = this.controls.app.nativeInput;
+    // A native rendered scene does not create a browser WebXR frame source.
+    // Missing native tracking must never fall back to that nonexistent source.
+    return native?.available ? native.active : !!this.controls.app.xr.presenting;
+  }
+  get inputSession() { return this.controls.app.nativeInput?.available ? this.controls.app.nativeInput.session : this.controls.app.xr.session; }
 
   discover(modules) {
     const binding = xrBinding(modules);
@@ -127,7 +132,7 @@ export class XRControls {
     const c = this.controls, binding = this.binding;
     if (!c.armed || !this.inputActive || !binding || this.ownsInputs) return;
     const inputSession = this.inputSession;
-    this.inputKind = c.app.nativeInput?.active ? 'native' : 'webxr';
+    this.inputKind = c.app.nativeInput?.available ? 'native' : 'webxr';
     this.activeInputSession = inputSession; this.lastNativeSequence = null;
     // What the backend offers is asked of the backend, by selecting: a list of its choices can be out of date.
     const generation = ++this.generation, mode = [...(inputSession?.inputSources ?? [])].some(isController) ? 'webxr' : 'hands';
@@ -352,7 +357,9 @@ export class XRControls {
         if (!uiBusy && !held && sample.joy.axes[2] <= 0.5 && !sample.joy.buttons[3]) hand.released = true;
         hand.engaged = !this.calibrating && hand.released && held;
         if (!hand.released || uiBusy || this.calibrating) sample.joy = neutralJoy(side, captureTime);
-        else if (overPanel) { sample.joy.axes[0] = sample.joy.axes[1] = 0; sample.joy.buttons[3] = 0; }
+        // Panels use stick axes for scrolling, never stick clicks. Preserve the
+        // backend's L3/R3 mode switches even while the ray hovers over Control.
+        else if (overPanel) { sample.joy.axes[0] = sample.joy.axes[1] = 0; }
         hand.published = publish(this.targets[side].pose, sample.pose);
         publish(this.targets[side].joy, sample.joy);
       }

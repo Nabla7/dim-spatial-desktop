@@ -462,6 +462,37 @@ test('native L3, R3, face buttons, grippers and sticks reach existing backend bi
   assert.deepEqual(s.joy('right').buttons, [1, 1, 0, 1, 1, 1, 0]);
 });
 
+for (const native of [false, true]) test(`${native ? 'native' : 'WebXR'} stick-click mode selection survives hovering over panels`, async t => {
+  const s = native ? nativeSetup(t) : setup(t);
+  if (native) s.receive(s.snapshot());
+  await s.start(); s.tick();
+  const sources = native ? s.provider.session.inputSources : [s.left, s.right];
+  for (const source of sources) s.c.app.pointers.sources.set(source, {hit: {type: 'panel'}});
+  if (native) {
+    s.advance(); const sample = s.snapshot();
+    for (const controller of sample.controllers) { controller.buttons[3] = 1; controller.axes = [0, 0, 0.3, -0.5]; }
+    s.receive(sample);
+  } else {
+    for (const source of sources) { source.gamepad.buttons[3] = {value: 1, pressed: true}; source.gamepad.axes = [0, 0, 0.3, -0.5]; }
+  }
+  s.tick();
+  for (const side of ['left', 'right']) {
+    assert.deepEqual(s.joy(side).axes.slice(0, 2), [0, 0], 'hovered panels retain scroll axes');
+    assert.equal(s.joy(side).buttons[3], 1, 'panels do not consume L3/R3 mode switches');
+  }
+});
+
+test('native immersive rendering cannot select WebXR input when a grip is stale', async t => {
+  const s = nativeSetup(t), sample = s.snapshot(); sample.controllers[0].ageMs = 200;
+  s.receive(sample);
+  // RealityKit is presenting a native scene; Three has no WebXR frame source.
+  s.c.app.xr.presenting = true; s.c.app.xr.native = true; s.c.app.xr.session = s.provider.session;
+  await s.start();
+  assert.equal(s.xr.enabled, false); assert.deepEqual(s.calls, []); assert.deepEqual(s.sent, []);
+  s.advance(); s.receive(s.snapshot()); await s.start(); s.tick();
+  assert.equal(s.xr.inputKind, 'native'); assert.equal(s.xr.enabled, true);
+});
+
 for (const loss of ['layout', 'delivery', 'stop', 'session']) test(`native ${loss} loss stops both controllers and never automatically resumes`, async t => {
   const s = nativeSetup(t); s.receive(s.snapshot()); await s.start(); s.tick();
   s.advance(); const sample = s.snapshot();
