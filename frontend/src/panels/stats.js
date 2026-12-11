@@ -61,7 +61,7 @@ export function openStats(app) {
     const devices = host?.gpu?.devices || [], gpu = devices.length ? Math.max(...devices.map(d => d.utilization_percent)) : null;
     const cards = new Rect(inner.x, y, inner.w, 92).cols(4, 8);
     metric(ui, cards[0], 'HOST CPU', `${number(host?.cpu_percent, 0)}%`, `${host?.cpu_count ?? '—'} logical cores`);
-    metric(ui, cards[1], 'GPU BUSY', `${number(gpu, 0)}%`, host?.gpu?.source || 'Not measured', gpu >= 90 ? 'warn' : 'primary');
+    metric(ui, cards[1], 'GPU SAMPLE', `${number(gpu, 0)}%`, host?.gpu?.available ? `${host.gpu.source} · ${number(host.gpu.age_s)} s old` : 'Not measured', gpu >= 90 && host?.gpu?.source !== 'IOAccelerator' ? 'warn' : 'primary');
     metric(ui, cards[2], 'MEMORY', host ? bytes(host.memory_used) : '—', host ? `of ${bytes(host.memory_total)}` : 'No host sample');
     metric(ui, cards[3], 'THIS VIEW', `${number(current?.display?.fps)} fps`, current?.visibility || 'No viewer sample'); y += 108;
     text(ui, `${s.name || 'No blueprint'} · ${s.modules.length} modules · ${s.stats?.workers?.length ?? '—'} workers`, inner.x, y + 10, inner.w, 'fg'); y += 27;
@@ -99,10 +99,11 @@ export function openStats(app) {
     text(ui, `Memory ${bytes(host.memory_used)} / ${bytes(host.memory_total)} · swap ${bytes(host.swap_used)} · load ${host.load_average.map(v => number(v)).join(' / ')}`, inner.x, y + 16, inner.w); y += 42;
     ui.heading(new Rect(inner.x, y, inner.w, 30), 'GPU', `${host.gpu?.source || 'Unavailable'} · ${number(host.gpu?.age_s)} s old`); y += 38;
     for (const gpu of host.gpu?.devices || []) {
-      text(ui, `${gpu.name} · busy ${number(gpu.utilization_percent)}% · memory ${bytes(gpu.memory_used)}`, inner.x, y + 14, inner.w, gpu.utilization_percent > 90 ? 'warn' : 'fg'); y += 28;
+      text(ui, `${gpu.name} · sample ${number(gpu.utilization_percent)}% · memory ${bytes(gpu.memory_used)}`, inner.x, y + 14, inner.w, gpu.utilization_percent > 90 && host.gpu.source !== 'IOAccelerator' ? 'warn' : 'fg'); y += 28;
       text(ui, `Renderer ${number(gpu.renderer_percent)}% · tiler ${number(gpu.tiler_percent)}% · temperature ${number(gpu.temperature_c)}°C`, inner.x, y + 14, inner.w); y += 36;
     }
     if (!host.gpu?.available) { text(ui, host.gpu?.reason || 'GPU measurement unavailable.', inner.x, y + 14, inner.w); y += 34; }
+    else { y += ui.wrap('Driver samples refresh every 5 s. A 100% sample does not prove sustained GPU saturation; IOAccelerator may alternate between 0% and 100%.', new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('muted'), maxLines: 3}) + 18; }
     ui.heading(new Rect(inner.x, y, inner.w, 30), 'NETWORK INTERFACES', 'Counters on runtime host'); y += 38;
     for (const net of [...host.network || []].sort((a, b) => (b.rx_bytes_sec || 0) + (b.tx_bytes_sec || 0) - (a.rx_bytes_sec || 0) - (a.tx_bytes_sec || 0))) {
       if (!net.up && !net.rx_bytes_sec && !net.tx_bytes_sec) continue;

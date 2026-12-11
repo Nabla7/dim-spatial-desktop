@@ -38,6 +38,17 @@ test('log folding preserves source, severity and last timestamp', () => {
   const folded = foldLogs([row, {...row, timestamp: '2'}, {...row, level: 'error'}]);
   assert.equal(folded.length, 2); assert.equal(folded[0].count, 2); assert.equal(folded[0].timestamp, '2'); assert.equal(row.timestamp, '1');
 });
+test('a cached IOAccelerator burst is informational, not a sustained saturation alarm', () => {
+  const gpu = {source: 'IOAccelerator', age_s: 4, devices: [{name: 'GPU', utilization_percent: 100}]};
+  const snapshot = {running: true, ratesUp: true, stats: {up: true, coordinator: {system: {gpu}}}};
+  const [reading] = findings(snapshot);
+  assert.equal(reading.tone, 'muted');
+  assert.match(reading.title, /GPU sample 100%/);
+  assert.match(reading.detail, /4.0 s old/);
+  assert.match(reading.detail, /does not establish sustained saturation/);
+  gpu.source = 'nvidia-smi';
+  assert.equal(findings(snapshot)[0].tone, 'warn');
+});
 test('pinned shared graph handles a live feedback cycle in all exposed layouts', () => {
   const nodes = ['body', 'control', 'camera'].map(id => ({id, w: 230, h: 82})), edges = [{from: 'body', to: 'control'}, {from: 'control', to: 'body'}, {from: 'body', to: 'camera'}];
   for (const id of ['hierarchy', 'vertical', 'force']) {
