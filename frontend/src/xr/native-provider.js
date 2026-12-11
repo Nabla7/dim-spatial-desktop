@@ -12,6 +12,7 @@ const pose = value => ({emulatedPosition: false, transform: {
 export class NativeInputProvider extends EventTarget {
   constructor({target = globalThis, clock = () => performance.now(), visible = () => globalThis.document?.visibilityState !== 'hidden'} = {}) {
     super(); this.clock = clock; this.visible = visible; this.available = target.dimosNativeHost === 2;
+    this.host = target.webkit?.messageHandlers?.dimosNativeTracking;
     this.snapshot = null; this.session = null; this.reference = new EventTarget(); this.sequence = -1;
     this.problem = 'Start native controller tracking.';
     this.receive = event => this.accept(event.detail);
@@ -20,9 +21,24 @@ export class NativeInputProvider extends EventTarget {
     if (target.dimosNativeInput) this.accept(target.dimosNativeInput);
   }
 
+  requestTracking(enabled = true) {
+    if (!this.available) return false;
+    if (!this.host?.postMessage) {
+      this.problem = 'Update the native app, or use its Start controller tracking button.';
+      this.dispatchEvent(new Event('change')); return false;
+    }
+    this.problem = enabled ? 'Opening native controller tracking…' : 'Stopping native tracking…';
+    this.dispatchEvent(new Event('change'));
+    try { this.host.postMessage({action: enabled ? 'start' : 'stop'}); return true; }
+    catch (error) { this.problem = `Native tracking: ${error.message}`; this.dispatchEvent(new Event('change')); return false; }
+  }
+
   accept(sample) {
     if (sample?.version !== 2) return;
     this.available = true;
+    this.hostStatus = typeof sample.status === 'string' ? sample.status.slice(0, 500) : null;
+    this.headTracked = poseValid(sample.head) && sample.head.ageMs <= MAX_AGE_MS;
+    this.controllersConnected = Array.isArray(sample.controllers) ? sample.controllers.length : 0;
     const reject = reason => {
       const changed = this.snapshot !== null || this.problem !== reason;
       this.snapshot = null; this.problem = reason;
@@ -36,12 +52,12 @@ export class NativeInputProvider extends EventTarget {
       this.reference = new EventTarget(); this.session = null; this.sessionID = sample.sessionID;
     }
     this.sequence = sample.sequence;
-    if (!sample.active) return reject('Native tracking stopped. Start controller tracking in the app.');
+    if (!sample.active) return reject(this.hostStatus || 'Native tracking stopped. Start controller tracking in the app.');
     if (sample.coordinateSpace !== 'arkit-immersive' || sample.poseLocation !== 'grip') return reject('Native poses are not in the supported grip coordinate space.');
     if (!Number.isFinite(sample.bridgeAgeMs) || sample.bridgeAgeMs < -5 || sample.bridgeAgeMs > MAX_AGE_MS || !Number.isFinite(sample.receivedAtMs) ||
         !Number.isFinite(sample.capturedAtMs) || this.clock() - sample.receivedAtMs > MAX_AGE_MS || sample.receivedAtMs > this.clock() + 5) return reject('Native input delivery expired.');
-    if (!poseValid(sample.head)) return reject('Waiting for head tracking.');
-    if (!Array.isArray(sample.controllers) || sample.controllers.length !== 2) return reject('Waiting for both native controllers.');
+    if (!poseValid(sample.head)) return reject(this.hostStatus ? `Waiting for head tracking. ${this.hostStatus}` : 'Waiting for head tracking.');
+    if (!Array.isArray(sample.controllers) || sample.controllers.length !== 2) return reject(`Headset tracked; ${this.controllersConnected} of 2 native controllers connected. ${this.hostStatus || ''}`.trim());
     const controllers = ['left', 'right'].map(side => sample.controllers.find(input => input.side === side));
     if (controllers.some(input => !input || typeof input.id !== 'string' || !poseValid(input))) return reject('Waiting for both controller grip poses.');
     if (controllers.some(input => !input.controlsReady || !vector(input.axes, 4) || input.axes.some(v => Math.abs(v) > 1) ||
@@ -74,7 +90,7 @@ export class NativeInputProvider extends EventTarget {
   }
   get active() { return !!this.snapshot && this.visible() && this.ageMs <= MAX_AGE_MS; }
   get reason() { return this.problem || (!this.visible() ? 'Native app is not visible.' : !this.active ? 'Native tracking expired. Enable again after tracking returns.' : 'Native head and both controller grips tracked.'); }
-  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence}; }
+  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, headTracked: !!this.headTracked, controllersConnected: this.controllersConnected ?? 0, hostStatus: this.hostStatus ?? null, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence}; }
 
   frame() {
     if (!this.active) return null;

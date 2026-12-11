@@ -13,7 +13,8 @@ with a visionOS 26.0 deployment target. Physical tracking requires a real headse
 
 ## Existing operator workflow
 
-1. In the native app, start controller tracking and open Spatial Desktop.
+1. The native app starts tracking when opened. Connect Headset / Start Native Tracking
+   in the canvas requests the same native action and reports actual provider status.
 2. In Control, arm input and activate the discovered policy if it is inactive.
 3. In Headset, press Enable. Release the grips, triggers and stick clicks once.
 4. Follow the selected backend's controller instructions displayed in the same panel.
@@ -64,3 +65,8 @@ WebXR and arm-calibration tests remain applicable.
 Passing JavaScript tests and compiling Swift do not establish physical controller
 tracking, coordinate alignment or latency. Acceptance on the actual headset remains a
 separate check; do not describe the native window as immersive Spatial Desktop.
+
+The native host now sends status before any poses exist, so permission/startup errors
+reach the same controls. Head detection is separate from controller connection; a valid
+head with no controllers is explicitly reported and cannot enable bimanual teleop. Native
+host presence replaces the browser-only headset-not-found notice in the command bar.

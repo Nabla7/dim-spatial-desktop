@@ -157,6 +157,13 @@ export function openControl(app) {
   function drawHeadset(ui, area) {
     const startY = area.y;
     const xr = controls.xr, owns = xr.ownsInputs;
+    if (app.nativeInput?.available && !app.nativeInput.active) {
+      ui.button(area.cutTop(48, 12), 'START NATIVE TRACKING', () => app.nativeInput.requestTracking(),
+        {id: 'native:start', icon: 'vr', tone: 'primary', size: SIZE.sm});
+      const height = ui.wrap(app.nativeInput.reason, new Rect(area.x, area.y, area.w, 0),
+        {size: SIZE.sm, color: ui.tone('muted'), maxLines: 5});
+      area.cutTop(height + 12, 0);
+    }
     if (xr.binding?.body && !app.nativeInput?.available) {
       ui.toggle(area.cutTop(40, 8), 'Require body tracking on XR entry', app.xr.requireBodyTracking, on => {
         app.xr.requireBodyTracking = on; app.xr.dispatchEvent(new Event('change'));
