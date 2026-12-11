@@ -2,16 +2,20 @@
 
 This is Pim's existing Xcode project, now providing native Vision Pro head tracking and
 PSVR2 Sense controller inputs to Spatial Desktop's existing teleoperation path. It is
-still a temporary prototype, intended for `dim-spatial-desktop/native/visionos`. There
-is no remote, no released native package and no alternate robot command publisher.
+saved in `dim-spatial-desktop/native/visionos` with the original Xcode repository's
+commit history preserved. There is no released native package or alternate robot
+command publisher. The original Desktop/dimos-vr checkout remains the installed build's
+source; future changes belong here.
 
 **Native immersive scene rendering is now implemented as a prototype, with physical
-acceptance pending.** `SpatialScene.swift` renders the existing Spatial Desktop scene as
+acceptance now observed on the physical headset.** `SpatialScene.swift` renders the existing Spatial Desktop scene as
 RealityKit meshes and textured panels in the native mixed ImmersiveSpace. JavaScript
 retains scene/layout state, hit testing, controls and gateway connections. The installed
 WebView still cannot render immersive WebXR; this uses RealityKit's stereo compositor.
-The device reports `passcodeRequired=true`, so installation/build success is not a claim
-that the new immersive view or teleop has been verified on the headset.
+On December 11, the user confirmed immersion and panel interaction. Real Sense L3 input
+selected three-point tracking and measured G1 shoulder/elbow feedback confirmed both arms
+moving in simulation. Intermittent input delivery gaps still caused tracking holds;
+sustained reliability, real-robot operation and all bindings are not established by this check.
 
 ## Next headset run
 
@@ -57,8 +61,8 @@ The browser path is unchanged. Safari is not a substitute for native PSVR2 acqui
 
 Frontend changes are on `feat/native-visionos-teleop` in the installed Spatial Desktop
 repository. Its `docs/NATIVE_INPUT.md` specifies the contract. The frontend is deployed
-through the normal Nix app build, not a sibling-source override. Native Swift code remains
-in this prototype and needs repository/package integration before it is a shipped product.
+through the normal Nix app build, not a sibling-source override. This native source checkpoint
+is built with Xcode separately; distribution/signing automation remains unfinished.
 
 ## Build and installation
 

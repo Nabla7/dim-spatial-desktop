@@ -5,11 +5,14 @@ The visionOS prototype supplies head and both controller **grip** poses to the e
 renderer. Native input can enable the Headset controls while the page remains windowed.
 The current native prototype also displays the existing scene in RealityKit through
 `xr/native-scene.js`. This is a presentation adapter, not WebXR compositor emulation.
-Physical immersive acceptance is pending; the headset was locked and subsequently disconnected before physical validation.
+Physical immersion and panel interaction were confirmed on December 11. Real controller
+L3 input selected three-point tracking and robot joint feedback confirmed both arms moving
+in simulation. Intermittent delivery gaps still caused tracking holds; sustained operation
+and real-robot acceptance remain open.
 
-The temporary Xcode project is `/Users/pimvandenbosch/Desktop/dimos-vr`, branch
-`feat/visionos-input-probe`; it has no remote. Its intended integration location is
-`native/visionos` in this repository. It is not part of the published Desktop package.
+The Xcode project is now saved in `native/visionos` with its original commit history.
+The original `/Users/pimvandenbosch/Desktop/dimos-vr` checkout produced the installed build;
+future native changes belong in this repository. It is not part of the published Desktop package.
 The prototype preserves the user's signing team and uses Xcode 26.2 / visionOS 26.2 SDK,
 with a visionOS 26.0 deployment target. Physical tracking requires a real headset.
 
