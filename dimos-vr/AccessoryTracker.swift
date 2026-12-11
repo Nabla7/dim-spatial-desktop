@@ -3,6 +3,8 @@ import Foundation
 import GameController
 import Observation
 import QuartzCore
+import RealityKit
+import Spatial
 import simd
 
 struct ControllerReading: Identifiable {
@@ -47,14 +49,20 @@ final class AccessoryTracker {
     @ObservationIgnored private var devices: [UUID: GCController] = [:]
     @ObservationIgnored private var latest: [UUID: ControllerReading] = [:]
     @ObservationIgnored private var counts: [UUID: (start: TimeInterval, count: Int)] = [:]
+    @ObservationIgnored private var world: WorldTrackingProvider?
+    @ObservationIgnored private var trackingOrigin: Entity?
+    @ObservationIgnored private var sequence = 0
+    @ObservationIgnored private var lastUIUpdate: TimeInterval = 0
+    @ObservationIgnored private let bridgeID = UUID().uuidString
 
-    func start() {
+    func start(origin: Entity) {
         guard !enabled else { return }
         guard AccessoryTrackingProvider.isSupported else {
             status = "Accessory tracking is unavailable here. Run on a physical Vision Pro with visionOS 26+."
             return
         }
         enabled = true
+        trackingOrigin = origin
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
@@ -63,8 +71,8 @@ final class AccessoryTracker {
         }
         snapshotTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.publishDiagnosticSnapshot()
-                try? await Task.sleep(for: .milliseconds(100))
+                self?.publishSnapshot()
+                try? await Task.sleep(for: .milliseconds(16))
             }
         }
         reconfigure()
@@ -76,11 +84,12 @@ final class AccessoryTracker {
         trackingTask?.cancel(); eventTask?.cancel(); snapshotTask?.cancel()
         trackingTask = nil; eventTask = nil; snapshotTask = nil
         session.stop()
+        world = nil; trackingOrigin = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         devices.removeAll(); latest.removeAll(); counts.removeAll(); controllers.removeAll()
         status = "Tracking stopped."
-        onSnapshot?(["version": 1, "active": false, "controllers": []])
+        publishSnapshot()
     }
 
     private func reconfigure() {
@@ -89,6 +98,7 @@ final class AccessoryTracker {
         let current = generation
         trackingTask?.cancel(); eventTask?.cancel(); session.stop()
         session = ARKitSession()
+        world = nil
         devices.removeAll(); latest.removeAll(); counts.removeAll(); controllers.removeAll()
         let connected = GCController.controllers().filter { $0.productCategory == GCProductCategorySpatialController }
         status = connected.isEmpty ? "No spatial controllers connected. Pair both PSVR2 Sense controllers in Settings → Bluetooth." : "Requesting accessory tracking…"
@@ -123,7 +133,9 @@ final class AccessoryTracker {
                         locations: accessory.locations.map(\.rawValue))
                 }
                 let provider = AccessoryTrackingProvider(accessories: accessories)
-                try await activeSession.run([provider])
+                let world = WorldTrackingProvider()
+                self.world = world
+                try await activeSession.run([provider, world])
                 guard self.generation == current, !Task.isCancelled else { return }
                 self.status = "Tracking \(accessories.count) controllers. Move each hand and press its controls."
                 for await update in provider.anchorUpdates {
@@ -139,11 +151,16 @@ final class AccessoryTracker {
                         reading.trackingState = anchor.trackingState.description
                         reading.timestamp = anchor.timestamp
                         reading.receivedAt = now
-                        // Native accessory origin, NOT a calibrated WebXR grip pose.
-                        let transform = anchor.originFromAnchorTransform
-                        let p = transform.columns.3
-                        let q = simd_quatf(transform).vector
-                        if anchor.trackingState == .positionOrientationTracked {
+                        // The immutable identity entity belongs to the immersive scene (ARKit's
+                        // world origin). Spatial explicitly converts the accessory's separate
+                        // world-reference space into that scene, shared with DeviceAnchor.
+                        if anchor.trackingState == .positionOrientationTracked,
+                           anchor.accessory.locations.contains(.grip),
+                           let origin = self.trackingOrigin, origin.scene != nil,
+                           let converted = try? origin.transform(from: anchor.coordinateSpace(for: .grip, correction: .none)) {
+                            let transform = converted.matrix
+                            let p = transform.columns.3
+                            let q = simd_quatf(transform).vector
                             reading.position = [p.x, p.y, p.z]
                             reading.quaternion = [q.x, q.y, q.z, q.w]
                         } else {
@@ -167,7 +184,9 @@ final class AccessoryTracker {
         }
     }
 
-    private func publishDiagnosticSnapshot() {
+    private func publishSnapshot() {
+        let now = CACurrentMediaTime()
+        var frames: [[String: Any]] = []
         for (id, device) in devices {
             guard var reading = latest[id] else { continue }
             let input = device.input.capture()
@@ -183,17 +202,40 @@ final class AccessoryTracker {
             }
             reading.inputs = values
             latest[id] = reading
+            // Apple physical inputs -> the existing xr-standard layout. Apple stick Y is
+            // positive up; WebXR stick Y is positive down. No robot bindings live here.
+            let primary = input.buttons[reading.side == "left" ? .x : .a] ?? input.buttons[.a]
+            let secondary = input.buttons[reading.side == "left" ? .y : .b] ?? input.buttons[.b]
+            let trigger = input.buttons[.trigger], grip = input.buttons[.grip]
+            let stickClick = input.buttons[.thumbstickButton], stick = input.dpads[.thumbstick]
+            let menu = input.buttons[.menu] ?? input.buttons[.options] ?? input.buttons[.share]
+            let controlsReady = primary != nil && secondary != nil && trigger != nil && grip != nil && stickClick != nil && stick != nil
+            let buttons: [Float] = [trigger?.pressedInput.value ?? 0, grip?.pressedInput.value ?? 0, 0,
+                                   stickClick?.pressedInput.value ?? 0, primary?.pressedInput.value ?? 0,
+                                   secondary?.pressedInput.value ?? 0, menu?.pressedInput.value ?? 0]
+            frames.append(["id": id.uuidString, "side": reading.side, "name": reading.name,
+                           "trackingState": reading.trackingState,
+                           "ageMs": reading.receivedAt == 0 ? -1 : max(now - reading.receivedAt, now - reading.timestamp) * 1000,
+                           "position": reading.position, "quaternion": reading.quaternion,
+                           "controlsReady": controlsReady, "buttons": buttons,
+                           "axes": [0, 0, stick?.xAxis.value ?? 0, -(stick?.yAxis.value ?? 0)]])
         }
-        controllers = latest.values.sorted { $0.side == $1.side ? $0.id.uuidString < $1.id.uuidString : $0.side < $1.side }
+        if now - lastUIUpdate >= 0.1 {
+            controllers = latest.values.sorted { $0.side == $1.side ? $0.id.uuidString < $1.id.uuidString : $0.side < $1.side }
+            lastUIUpdate = now
+        }
+        var head: [String: Any] = [:]
+        if world?.state == .running, trackingOrigin?.scene != nil,
+           let anchor = world?.queryDeviceAnchor(atTimestamp: now), anchor.isTracked {
+            let p = anchor.originFromAnchorTransform.columns.3
+            let q = simd_quatf(anchor.originFromAnchorTransform).vector
+            head = ["position": [p.x, p.y, p.z], "quaternion": [q.x, q.y, q.z, q.w], "ageMs": 0]
+        }
+        sequence += 1
         onSnapshot?([
-            "version": 1, "active": enabled, "diagnosticOnly": true,
-            "coordinateSpace": "arkit-world-reference", "poseLocation": "accessory-origin",
-            "controllers": controllers.map { reading -> [String: Any] in
-                ["id": reading.id.uuidString, "side": reading.side, "name": reading.name,
-                 "trackingState": reading.trackingState, "timestamp": reading.timestamp,
-                 "ageMs": reading.receivedAt == 0 ? -1 : (CACurrentMediaTime() - reading.receivedAt) * 1000,
-                 "position": reading.position, "quaternion": reading.quaternion, "inputs": reading.inputs]
-            }
+            "version": 2, "active": enabled, "sessionID": "\(bridgeID)-\(generation)", "sequence": sequence,
+            "coordinateSpace": "arkit-immersive", "poseLocation": "grip", "capturedAtMs": Date().timeIntervalSince1970 * 1000,
+            "head": head, "controllers": frames
         ])
     }
 

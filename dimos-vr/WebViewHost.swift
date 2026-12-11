@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import Security
 
-/// Embeds Desktop. The bridge exposes diagnostics only, without synthetic XR sessions.
+/// Embeds Desktop and supplies native input to its existing control adapter.
 struct WebViewHost: UIViewRepresentable {
     let url: URL
     let tracker: AccessoryTracker
@@ -12,7 +12,11 @@ struct WebViewHost: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(reportPage: reportPage, reportError: reportError) }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
+        let configuration = WKWebViewConfiguration()
+        // Capability announcement only. It grants no command rights and contains no poses.
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.dimosNativeHost = 2;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isInspectable = true
         context.coordinator.webView = webView
@@ -73,9 +77,19 @@ struct WebViewHost: UIViewRepresentable {
                 guard let webView else { return }
                 do {
                     _ = try await webView.callAsyncJavaScript("""
-                        snapshot.receivedAtMs = performance.now();
-                        window.dimosNativeInput = snapshot;
-                        window.dispatchEvent(new CustomEvent('dimos-native-input', {detail: snapshot}));
+                        function deliver(target) {
+                            try {
+                                if (target.location.origin !== location.origin) return;
+                                if (target.location.pathname.startsWith('/apps/dim-spatial-desktop/')) {
+                                    const sample = {...snapshot, receivedAtMs: target.performance.now(),
+                                        bridgeAgeMs: Date.now() - snapshot.capturedAtMs};
+                                    target.dimosNativeInput = sample;
+                                    target.dispatchEvent(new target.CustomEvent('dimos-native-input', {detail: sample}));
+                                }
+                                for (let i = 0; i < target.frames.length; i++) deliver(target.frames[i]);
+                            } catch (_) { /* A different-origin frame is not an input recipient. */ }
+                        }
+                        deliver(window);
                         """, arguments: ["snapshot": snapshot], in: nil, contentWorld: .page)
                 } catch { self?.reportError("Native bridge: \(error.localizedDescription)") }
                 }

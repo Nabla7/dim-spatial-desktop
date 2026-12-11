@@ -13,12 +13,12 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Spatial Desktop · native input probe").font(.title2)
+                Text("Spatial Desktop · native controllers").font(.title2)
                 Spacer()
                 ToggleImmersiveSpaceButton()
             }
             Text(appModel.tracker.status)
-            Text("Controller data is diagnostic only in this first build. It does not drive the robot.")
+            Text("Start tracking here, then use Control → Arm / Activate → Enable Headset in Spatial Desktop. The robot’s controller bindings are shown there. This build still displays Desktop in a window.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("Desktop URL (http:// or https://)", text: $desktopAddress)

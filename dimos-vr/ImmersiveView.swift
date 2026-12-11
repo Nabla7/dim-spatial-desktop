@@ -13,8 +13,11 @@ struct ImmersiveView: View {
 
     var body: some View {
         // Keep the Desktop window visible while the native tracking space is open.
-        RealityView { _ in }
-            .task { appModel.tracker.start() }
+        RealityView { content in
+            let origin = Entity()
+            content.add(origin)
+            appModel.tracker.start(origin: origin)
+        }
             .onDisappear { appModel.tracker.stop() }
     }
 }

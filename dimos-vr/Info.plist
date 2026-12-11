@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSAccessoryTrackingUsageDescription</key>
-    <string>Read PSVR2 controller poses to validate native input for Spatial Desktop.</string>
+    <string>Track controller grips for Spatial Desktop teleoperation.</string>
+    <key>NSWorldSensingUsageDescription</key>
+    <string>Track your head in the same space as the controllers for Spatial Desktop teleoperation.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Connect to DimOS Desktop running on your Mac or robot.</string>
     <key>GCSupportedGameControllers</key>
