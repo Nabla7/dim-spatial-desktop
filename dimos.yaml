@@ -28,6 +28,7 @@ uses:
       - GET active/stats
       - GET active/log
       - POST active/stop
+      - POST active/relaunch
       - POST active/modules/{id}/rpcs/{name}
       - POST active/modules/{id}/restart
       - POST active/modules/{id}/stop
@@ -45,5 +46,4 @@ uses:
     - PUT views/{app}
   "@launcher":
     - POST launch
-    - POST relaunch
   "@zenoh-gateway": ">=0.5 <0.6"

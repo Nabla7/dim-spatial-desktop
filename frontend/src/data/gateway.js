@@ -70,6 +70,10 @@ export const gateway = {
   restartModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/restart`, {method: 'POST', body: {}, timeout: 60000}),
   stopModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/stop`, {method: 'POST', body: {}, timeout: 60000}),
   stop: () => request('../../gateways/dimos/active/stop', {method: 'POST', body: {}, timeout: 30000}),
+  // Repeat the actual stack, including a CLI launch's choices and environment. The Launcher's
+  // relaunch repeats its last saved launch, which may belong to a different robot.
+  // No body: even {} asks the gateway to validate a replacement launch instead.
+  relaunch: () => request('../../gateways/dimos/active/relaunch', {method: 'POST', timeout: 60000}),
 
   // -- what could run -------------------------------------------------------------------------------
   blueprints: () => request('../../gateways/dimos/catalog/blueprints', {timeout: 30000}),
@@ -82,7 +86,6 @@ export const gateway = {
 
   // -- the Launcher: it adds the user's saved config to a launch, the gateway keeps none -------------
   launch: (blueprint, config) => request('../@launcher/launch', {method: 'POST', body: config ? {blueprint, config} : {blueprint}, timeout: 30000}),
-  relaunch: () => request('../@launcher/relaunch', {method: 'POST', body: {}, timeout: 60000}),
 
   // -- this app's own server: the code behind an RPC, and agent sessions (Claude Code, Codex) --------
   source: (cls, method) => request(`api/source?class=${segment(cls)}&method=${segment(method)}`),
