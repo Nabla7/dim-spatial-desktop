@@ -47,6 +47,22 @@ test('discovers remapped WebXR inputs without choosing between independent robot
   assert.equal(xrBinding([receiver, selector, {...selector, id: 'another-controller'}]), null);
 });
 
+test('controller instructions come from the discovered backend without selecting or arming it', async t => {
+  const s = setup(t);
+  t.mock.method(gateway, 'callRpc', async (id, name, args) => {
+    assert.equal(id, receiver.id); assert.equal(name, 'get_teleop_help'); assert.deepEqual(args, {});
+    return {ok: true, result: 'Click the stick to follow head and wrists.'};
+  });
+  s.xr.discover([]);
+  s.xr.discover([{...receiver, rpcs: [{name: 'get_teleop_help', params: []}]}]);
+  await Promise.resolve();
+  assert.equal(s.xr.help, 'Click the stick to follow head and wrists.');
+  assert.equal(s.c.armed, false); assert.equal(s.xr.enabled, false);
+  assert.deepEqual(s.sent, []);
+  s.xr.discover([]);
+  assert.equal(s.xr.help, null);
+});
+
 test('opening and entering VR publish nothing; enabling requires an armed control panel', async t => {
   const s = setup(t); s.tick(); await s.xr.start();
   assert.deepEqual(s.calls, []); assert.deepEqual(s.sent, []);
@@ -328,4 +344,72 @@ test('engaging either tracked controller reserves both hands and their sticks fr
   assert.deepEqual(s.joy('left').axes, [.5, -.5, 1, 1]); assert.equal(s.joy('right').axes[3], 1);
   grip(s.left, 0); s.tick(); assert.equal(s.xr.sceneInputLocked, true);
   grip(s.right, 0); s.tick(); assert.equal(s.xr.sceneInputLocked, false);
+});
+
+
+for (const stage of ['lease', 'publisher', 'source']) {
+  test(`a stalled ${stage} times out without enabling after its late reply`, async t => {
+    const s = setup(t); let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const label = {lease: 'claiming robot controls', publisher: 'opening hand pose channels', source: 'selecting headset input'}[stage];
+    if (stage === 'lease') t.mock.method(s.c, 'claim', () => pending);
+    if (stage === 'publisher') t.mock.method(s.c, 'entry', () => ({publisher: {ready: () => pending}}));
+    if (stage === 'source') gateway.callRpc.mock.mockImplementation(() => pending);
+    t.mock.timers.enable({apis: ['setTimeout']});
+
+    const starting = s.start();
+    for (let i = 0; i < 20 && s.xr.startupStage !== label; i++) await Promise.resolve();
+    assert.equal(s.xr.startupStage, label);
+    t.mock.timers.tick(15000); await starting;
+
+    assert.equal(s.xr.busy, false); assert.equal(s.xr.enabled, false);
+    assert.match(s.xr.error, new RegExp(`Timed out while ${label}`));
+    assert.equal(s.xr.startupStage, null);
+    finish({ok: true, result: {source: 'webxr'}}); await Promise.resolve(); s.tick();
+    assert.equal(s.xr.enabled, false);
+    assert(s.sent.every(m => m.type !== 'geometry_msgs.PoseStamped'));
+  });
+}
+
+test('cancel immediately settles startup even if its channel never answers', async t => {
+  const s = setup(t);
+  t.mock.method(s.c, 'claim', () => new Promise(() => {}));
+  const starting = s.start(); s.xr.stop(); await starting;
+  assert.equal(s.xr.enabled, false); assert.equal(s.xr.busy, false);
+  assert.equal(s.xr.error, null);
+});
+
+test('tracked frames carry increasing identities and latency-sensitive channel options', async t => {
+  const s = setup(t); await s.start(); s.tick();
+  const first = s.sent.filter(m => m.type === 'geometry_msgs.PoseStamped').at(-1);
+  assert.equal(first.target.options.latencyLimit, 100);
+  assert.equal(first.target.options.priority, 2);
+  assert.equal(first.value.header.seq, 1);
+  s.tick();
+  assert.equal(s.sent.filter(m => m.type === 'geometry_msgs.PoseStamped').at(-1).value.header.seq, 2);
+  s.frame.session.visibilityState = 'hidden'; s.tick();
+  assert.equal(s.xr.lastStop.reason, 'visibility');
+});
+
+test('optional body tracking shares the controller session and clears on tracking loss', async t => {
+  const s = setup(t);
+  const body = {name: 'webxr_body', key: 'run/body', type: 'std_msgs.String', direction: 'in'};
+  s.xr.discover([{...receiver, streams: [...receiver.streams, body]}, selector]);
+  await s.start(); s.tick();
+  assert.equal(s.xr.enabled, true);
+  assert.equal(s.sent.filter(m => m.type === 'std_msgs.String').length, 0);
+  s.frame.body = new Map([['hips', {}]]);
+  s.tick();
+  const snapshot = () => JSON.parse(s.sent.filter(m => m.type === 'std_msgs.String').at(-1).value.data);
+  assert.deepEqual(snapshot().joints.hips, {position: [0.2, 1.2, -0.5], orientation: [0, 0, 0, 1]});
+  assert.equal(s.xr.bodyTracking.jointCount, 1);
+  s.frame.body = null; s.tick();
+  assert.equal(snapshot().joints, null);
+  assert.equal(s.xr.bodyTracking.jointCount, 0);
+  assert.equal(s.xr.enabled, true);
+  assert(s.joy('left'));
+  s.xr.stop();
+  assert.equal(snapshot().joints, null);
+  assert.equal(s.xr.enabled, false);
+  assert.equal(s.xr.bodyTracking.lastSampleAt, null);
 });

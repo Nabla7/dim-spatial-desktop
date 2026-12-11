@@ -35,7 +35,20 @@ export function xrBinding(modules) {
     return found.length === 1 ? found[0] : null;
   };
   const engagement = one('hand_buttons', 'std_msgs.UInt32', 'out');
-  return {...inputs[0], engagement: engagement ?? null, selector: selectors[0] ?? null, head: one('webxr_head', 'geometry_msgs.PoseStamped'), pad: one('webxr_gamepad', 'sensor_msgs.Joy')};
+  return {...inputs[0], engagement: engagement ?? null, selector: selectors[0] ?? null, head: one('webxr_head', 'geometry_msgs.PoseStamped'), pad: one('webxr_gamepad', 'sensor_msgs.Joy'), body: one('webxr_body', 'std_msgs.String')};
+}
+
+// Optional named body joints use the same snapshot contract as the WebXR backend.
+// Capability comes from the frame, never a headset brand or user-agent string.
+export function bodySample(frame, reference, now, frameId) {
+  const joints = frame.body ? {} : null;
+  if (frame.body) for (const [name, space] of frame.body) {
+    const pose = poseMessage(name, frame.getPose(space, reference), now);
+    if (!pose) continue;
+    const {position: p, orientation: q} = pose.pose;
+    joints[name] = {position: [p.x, p.y, p.z], orientation: [q.x, q.y, q.z, q.w]};
+  }
+  return {data: JSON.stringify({type: 'body_tracking_snapshot', capture_time_s: now / 1000, frame_id: frameId, joints})};
 }
 
 // A controller the headset tracks in a hand. A pinch (a transient pointer) and a tracked hand are not one.
@@ -75,6 +88,10 @@ export class XRControls {
     this.mode = 'webxr'; this.padTeleop = new PadTeleop();
     this.calibration = new ArmCalibrationUI(this); this.calibrating = false; this.reference = null;
     this.handEngagement = false; this.engagementSubscription = null;
+    this.startupStage = null; this.cancelStart = null;
+    this.trace = {frames: 0, samples: 0, maxFrameGapMs: 0, lastSampleAt: null, sequence: 0}; this.lastStop = null;
+    this.bodyTracking = {jointCount: 0, lastSampleAt: null};
+    this.help = null;
     this.resetHands();
   }
 
@@ -89,10 +106,18 @@ export class XRControls {
 
   discover(modules) {
     const binding = xrBinding(modules);
-    const identity = b => b ? [b.module.id, b.pose.key, b.joy.key, b.selector?.id, b.head?.key, b.pad?.key, b.engagement?.key].join('|') : '';
-    if (identity(binding) !== identity(this.binding)) this.stop();
+    const identity = b => b ? [b.module.id, b.pose.key, b.joy.key, b.selector?.id, b.head?.key, b.pad?.key, b.body?.key, b.engagement?.key].join('|') : '';
+    const changed = identity(binding) !== identity(this.binding);
+    if (changed) { this.stop(); this.help = null; }
     this.binding = binding;
     this.calibration.discover(binding?.module);
+    if (changed && binding?.module.rpcs.some(rpc => rpc.name === 'get_teleop_help')) {
+      gateway.callRpc(binding.module.id, 'get_teleop_help', {}).then(answer => {
+        if (this.binding === binding && answer.ok && typeof answer.result === 'string') {
+          this.help = answer.result; this.controls.emit();
+        }
+      }).catch(() => {});
+    }
   }
 
   // Called only by the HEADSET ARMS button. Never select a source or acquire command rights on load.
@@ -103,11 +128,21 @@ export class XRControls {
     const generation = ++this.generation, mode = [...(c.app.xr.session?.inputSources ?? [])].some(isController) ? 'webxr' : 'hands';
     this.busy = true; this.error = null; this.resetHands(); for (const source of ['pad', 'keys', 'sticks']) c.setInput(source, 0, 0, 0); c.emit();
     const current = () => generation === this.generation && c.armed && c.app.xr.presenting && c.bus.live;
+    let rejectStart;
+    const canceled = new Promise((_, reject) => { rejectStart = reject; });
+    canceled.catch(() => {}); // stop may run before the first asynchronous step.
+    const cancelStart = () => rejectStart(new Error('Headset startup canceled.'));
+    this.cancelStart = cancelStart;
+    const timer = setTimeout(() => rejectStart(new Error(`Timed out while ${this.startupStage}. Press Enable to retry.`)), 15000);
+    const step = (label, operation) => {
+      this.startupStage = label; c.emit();
+      return Promise.race([operation, canceled]);
+    };
     try {
       if (!c.bus.live) throw new Error('The robot connection is offline.');
       if (this.calibration.available && !this.calibration.inputsReady) throw new Error('Waiting for both tracked hands or controllers.');
       if (c.motionSpeeds?.provider && !c.motionSpeeds.ready) {
-        await c.motionSpeeds.refresh();
+        await step('reading robot settings', c.motionSpeeds.refresh());
         if (!current()) return;
       }
       // One channel per hand: "latest" must not replace the other hand's message on the shared topic.
@@ -116,39 +151,42 @@ export class XRControls {
         for (const kind of ['pose', 'joy']) {
           const stream = binding[kind];
           this.targets[side][kind] = {...stream, publisherKey: `${stream.key}#${side}`, live: true,
-            options: {delivery: 'latest', latencyLimit: 100}};
+            options: {delivery: 'latest', latencyLimit: 100, priority: 2}};
         }
       }
       // With the hands: the head they are measured from, and the gamepad they hold.
-      for (const extra of ['head', 'pad']) {
-        const stream = (mode === 'hands' || extra === 'head') && binding[extra];
-        this.targets[extra] = stream ? {...stream, publisherKey: `${stream.key}#${extra}`, live: true, options: {delivery: 'latest', latencyLimit: 100}} : null;
+      for (const extra of ['head', 'pad', 'body']) {
+        const stream = (mode === 'hands' || extra !== 'pad') && binding[extra];
+        this.targets[extra] = stream ? {...stream, publisherKey: `${stream.key}#${extra}`, live: true, options: {delivery: 'latest', latencyLimit: 100, priority: 2}} : null;
       }
-      const extras = [this.targets.head, this.targets.pad].filter(Boolean);
-      await c.claim([binding.pose.key, binding.joy.key, ...extras.map(target => target.key)]);
+      const extras = [this.targets.head, this.targets.pad, this.targets.body].filter(Boolean);
+      await step('claiming robot controls', c.claim([binding.pose.key, binding.joy.key, ...extras.map(target => target.key)]));
       if (!current()) return;
       if (c.lease.status !== 'held') throw new Error(c.lease.reason || 'Could not acquire the controls.');
       if (this.calibration.available && !calibrating) {
-        await this.calibration.activate();
+        await step('activating arm calibration', this.calibration.activate(current));
         if (!current()) return;
       }
-      await Promise.all([...SIDES.flatMap(side => ['pose', 'joy'].map(kind => this.targets[side][kind])), ...extras]
-        .map(target => c.entry(target).publisher.ready()));
+      await step('opening hand pose channels', Promise.all([...SIDES.flatMap(side => ['pose', 'joy'].map(kind => this.targets[side][kind])), ...extras]
+        .map(target => c.entry(target).publisher.ready())));
       if (!current()) return;
       // The deadmen put both hands and the gamepad at rest if the page/link disappears. The backend also expires input.
       const deadmen = [...SIDES.map(side => [this.targets[side].joy, neutralJoy(side)]), ...(this.targets.pad ? [[this.targets.pad, padMessage(null)]] : [])];
-      await Promise.all(deadmen.map(async ([target, message]) => {
+      if (this.targets.body) deadmen.push([this.targets.body, bodySample({}, null, 0, `webxr-${generation}`)]);
+      await step('setting disconnect stops', Promise.all(deadmen.map(async ([target, message]) => {
         const entry = c.entry(target), bytes = c.encode(target.type, message);
         if (!bytes) throw new Error('Controller message encoding is unavailable.');
         await entry.publisher.setDeadman(bytes); entry.deadman = true;
-      }));
+      })));
       if (!current()) return;
       if (binding.selector) {
-        const answer = await gateway.callRpc(binding.selector.id, 'select_teleop_source', {source: mode});
+        const answer = await step('selecting headset input', gateway.callRpc(binding.selector.id, 'select_teleop_source', {source: mode}));
         if (!current()) return;
         if (!answer.ok || answer.result?.source !== mode) throw new Error(mode === 'hands' ? 'This robot does not take a headset\'s hands. Use tracked controllers.' : answer.error || 'Headset input was not selected.');
       }
       this.mode = mode; this.lastSent = -Infinity; this.lastFrame = null;
+      this.bodyPresent = false;
+      this.bodyTracking = {jointCount: 0, lastSampleAt: null};
       this.calibrating = calibrating;
       this.padTeleop.reset(this.gamepads());
       if (mode === 'hands' && binding.engagement) {
@@ -162,7 +200,7 @@ export class XRControls {
             c.emit();
           }
         });
-        await this.engagementSubscription.ready?.();
+        await step('subscribing to arm status', this.engagementSubscription.ready?.());
         if (!current()) return;
       }
       this.enabled = true;
@@ -172,6 +210,8 @@ export class XRControls {
     } catch (error) {
       if (generation === this.generation) { this.stop(); this.error = error.message; c.app.toast(`Headset arms: ${error.message}`, 'danger'); }
     } finally {
+      clearTimeout(timer);
+      if (this.cancelStart === cancelStart) { this.cancelStart = null; this.startupStage = null; }
       if (generation === this.generation) this.busy = false;
       c.emit();
     }
@@ -193,14 +233,18 @@ export class XRControls {
     return !!pointer && (pointer.hit?.type === 'panel' || !!pointer.panelGrab || (pointer.down && pointer.press?.type === 'panel'));
   }
 
-  stop() {
+  stop(reason = 'operator_or_session') {
+    this.cancelStart?.(); this.cancelStart = null; this.startupStage = null;
     const was = this.ownsInputs;
+    if (was) this.lastStop = {reason, at: Date.now(), sequence: this.trace.sequence};
     this.generation++; this.enabled = false; this.busy = false;
     this.calibrating = false; this.calibration.countdown = null;
     this.engagementSubscription?.close(); this.engagementSubscription = null; this.handEngagement = false;
     if (was) for (const side of SIDES) this.neutral(side);
     if (was && this.targets.pad) this.controls.publish(this.targets.pad, this.controls.encode(this.targets.pad.type, padMessage(null)));
+    if (was && this.targets.body) this.controls.publish(this.targets.body, this.controls.encode(this.targets.body.type, bodySample({}, null, performance.now(), `webxr-${this.generation}`)));
     this.resetHands();
+    this.bodyTracking = {jointCount: 0, lastSampleAt: null};
     if (was) this.controls.emit();
   }
 
@@ -220,8 +264,11 @@ export class XRControls {
     if (!this.enabled) return;
     const c = this.controls;
     if (!c.armed || !c.bus.live || !frame || !reference || frame.session.visibilityState !== 'visible' || c.lease.status !== 'held') {
-      this.stop(); return;
+      this.stop(!c.armed ? 'not_armed' : !c.bus.live ? 'bus_not_live' : !frame ? 'no_frame'
+        : !reference ? 'no_reference' : frame.session.visibilityState !== 'visible' ? 'visibility' : 'lease_not_held'); return;
     }
+    this.trace.frames++;
+    if (Number.isFinite(this.lastFrame)) this.trace.maxFrameGapMs = Math.max(this.trace.maxFrameGapMs, now - this.lastFrame);
     if (reference !== this.reference) {
       this.reference?.removeEventListener?.('reset', this.onReferenceReset);
       this.reference = reference;
@@ -240,13 +287,30 @@ export class XRControls {
     this.calibration.frame(now);
     let changed = false;
     const captureTime = Date.now();
+    if (this.targets.body && (frame.body || this.bodyPresent)) {
+      const target = this.targets.body, sample = bodySample(frame, reference, now, `webxr-${this.generation}`);
+      const jointCount = Object.keys(JSON.parse(sample.data).joints ?? {}).length;
+      changed ||= jointCount !== this.bodyTracking.jointCount;
+      this.bodyTracking = {jointCount, lastSampleAt: captureTime};
+      c.publish(target, c.encode(target.type, sample));
+      this.bodyPresent = !!frame.body;
+    }
+    this.trace.samples++; this.trace.lastSampleAt = captureTime;
+    this.trace.sequence = (this.trace.sequence + 1) >>> 0;
+    const publish = (target, message) => {
+      message.header.seq = this.trace.sequence;
+      const trace = c.bus.trace, context = trace?.sample(target.key);
+      trace?.event('operator.input', context, {input: 'webxr', channel: target.key, frame_time_ms: now});
+      const encoded = c.encode(target.type, message);
+      return c.publish(target, encoded, {context});
+    };
     if (this.targets.head) {
       const head = headSample(frame.getViewerPose?.(reference), captureTime);
-      if (head) c.publish(this.targets.head, c.encode(this.targets.head.type, head));
+      if (head) publish(this.targets.head, head);
     }
     if (this.mode === 'hands' && this.targets.pad) {
       const pad = this.padTeleop.sample(this.gamepads(), this.sceneInputLocked ? {} : {left: this.onPanel('left'), right: this.onPanel('right')});
-      if (pad || this.calibrating) c.publish(this.targets.pad, c.encode(this.targets.pad.type, padMessage(this.calibrating ? null : pad, captureTime)));
+      if (pad || this.calibrating) publish(this.targets.pad, padMessage(this.calibrating ? null : pad, captureTime));
     }
     for (const side of SIDES) {
       const hands = this.mode === 'hands';
@@ -264,8 +328,8 @@ export class XRControls {
         this.neutral(side); hand.released = false; hand.engaged = false;
       } else if (hands) {
         // No clutch here: the pose is all this page knows of a hand.
-        hand.published = c.publish(this.targets[side].pose, c.encode(this.targets[side].pose.type, sample.pose));
-        c.publish(this.targets[side].joy, c.encode(this.targets[side].joy.type, sample.joy));
+        hand.published = publish(this.targets[side].pose, sample.pose);
+        publish(this.targets[side].joy, sample.joy);
       } else {
         const pointer = c.app.pointers?.sources.get(input);
         const overPanel = !this.sceneInputLocked && pointer?.hit?.type === 'panel';
@@ -278,8 +342,8 @@ export class XRControls {
         hand.engaged = !this.calibrating && hand.released && held;
         if (!hand.released || uiBusy || this.calibrating) sample.joy = neutralJoy(side, captureTime);
         else if (overPanel) { sample.joy.axes[0] = sample.joy.axes[1] = 0; sample.joy.buttons[3] = 0; }
-        hand.published = c.publish(this.targets[side].pose, c.encode(this.targets[side].pose.type, sample.pose));
-        c.publish(this.targets[side].joy, c.encode(this.targets[side].joy.type, sample.joy));
+        hand.published = publish(this.targets[side].pose, sample.pose);
+        publish(this.targets[side].joy, sample.joy);
       }
       changed ||= was !== `${hand.tracked}:${hand.released}:${hand.engaged}`;
     }

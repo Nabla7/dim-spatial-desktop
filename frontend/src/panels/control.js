@@ -9,16 +9,86 @@ import {brief, words} from '../util.js';
 import {FORM_ASK} from '../data/agents.js';
 import {codingAgent} from './agent.js';
 import {openArmCalibration} from './arm-calibration.js';
+import {openModule} from './module.js';
 
 export function openControl(app) {
   const id = 'control';
   if (app.dock.has(id)) { app.dock.close(id); return; }
-  const controls = app.controls, state = {tab: null, jointTarget: null, pad: [0, 0], results: {}, targets: {}, asking: null};
+  const controls = app.controls, state = {tab: null, jointTarget: null, pad: [0, 0], results: {}, targets: {}, asking: null, restartAt: null, restarting: false};
   const short = target => target.topic.replace(/^\//, '');
+
+  async function restart() {
+    if (state.restarting) return;
+    if (state.restartAt === null || performance.now() - state.restartAt > 3000) {
+      state.restartAt = performance.now(); panel.invalidate(); return;
+    }
+    state.restartAt = null; state.restarting = true; controls.disarm(); panel.invalidate();
+    try {
+      await gateway.relaunch();
+      app.toast('Restarting the stack. Wait for fresh task status before activating.', 'info');
+      await app.blueprint.pollActive();
+    } catch (error) { app.toast(`Restart failed: ${error.message}`, 'danger'); }
+    finally { state.restarting = false; panel.invalidate(); }
+  }
+
+  function drawTasks(ui, inner) {
+    const tasks = controls.tasks;
+    let y = inner.y;
+    const note = (text, tone = 'muted') => { y += ui.wrap(text, new Rect(inner.x, y, inner.w, 0),
+      {size: SIZE.sm, color: ui.tone(tone), maxLines: 4, lineHeight: 1.35}) + 10; };
+    if (tasks.error) note(tasks.error, 'danger');
+    if (!tasks.loaded) { note('Reading the coordinator’s task controls…'); return y - inner.y; }
+    for (const task of tasks.tasks) {
+      ui.heading(new Rect(inner.x, y, inner.w, 30), words(task.name), words(task.module.name)); y += 38;
+      const value = task.value, fault = value?.fault_reason;
+      if (task.error) note(task.error, 'danger');
+      else if (value) {
+        const status = value.control_state || value.state || (value.armed === true ? 'armed' : value.armed === false ? 'unarmed' : 'ready');
+        note(`${status}${value.dry_run === undefined ? '' : value.dry_run ? ' · dry run' : ' · live output'}${task.busy ? ' · command pending' : ''}`, fault ? 'danger' : 'info');
+        if (value.reference_mode) note(`Mode: ${words(value.reference_mode)}${value.tracking_paused ? ' · tracking paused' : ''}`, 'info');
+        if (value.reason && value.reason !== fault) note(value.reason, 'warn');
+        if (fault) note(`${fault}. Restart the stack before activating.`, 'danger');
+        const ages = ['feedback_age_ms', 'imu_age_ms'].filter(key => Number.isFinite(value[key]));
+        if (ages.length) note(ages.map(key => `${words(key.replace('_age_ms', ''))} ${value[key].toFixed(0)} ms`).join(' · '));
+      } else if (task.commands.status) note('Waiting for task status…');
+      if (task.actionError) note(task.actionError, 'danger');
+      const actions = [['activate', 'ACTIVATE'], ['stop_motion', 'STOP MOTION'], ['disarm', 'DEACTIVATE']]
+        .filter(([method]) => task.commands[method]);
+      for (const [method, label] of actions) {
+        const active = value?.armed || value?.arming || value?.arm_pending;
+        const lifecycleReady = method === 'activate' ? !active : method === 'disarm' ? !!active : true;
+        ui.button(new Rect(inner.x, y, inner.w, 48), label, () => tasks.invoke(task, method),
+          {id: `task:${task.key}:${method}`, enabled: tasks.canInvoke(task, method) && lifecycleReady,
+            tone: method === 'activate' ? 'primary' : 'warn', size: SIZE.sm}); y += 56;
+      }
+      if (task.commands.set_dry_run && typeof value?.dry_run === 'boolean') {
+        ui.toggle(new Rect(inner.x, y, inner.w, 38), 'Dry run', value.dry_run,
+          enabled => tasks.invoke(task, 'set_dry_run', {enabled}),
+          {id: `task:${task.key}:dry-run`, enabled: tasks.canInvoke(task, 'set_dry_run')}); y += 46;
+      }
+      const modes = tasks.modeChoices(task);
+      for (let index = 0; index < modes.length; index += 2) {
+        for (const [column, mode] of modes.slice(index, index + 2).entries()) {
+          const width = (inner.w - 8) / 2;
+          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(mode),
+            () => tasks.invoke(task, 'set_mode', {mode}),
+            {id: `task:${task.key}:mode:${mode}`, on: value?.reference_mode === mode,
+              enabled: tasks.canInvoke(task, 'set_mode'), size: SIZE.sm});
+        }
+        y += 48;
+      }
+      if (!actions.length) note('This task declares no activation controls. Its commands remain in the module RPC panel.');
+      if (!controls.armed && !controls.estopLatched) note('Arm the controls above to enable task buttons.');
+      ui.button(new Rect(inner.x, y, inner.w, 42), `ALL COMMANDS (${Object.keys(task.commands).length})`,
+        () => openModule(app, task.module.id, {taskName: task.name}), {id: `task:${task.key}:commands`, size: SIZE.sm, tone: 'info'}); y += 50;
+      y += 12;
+    }
+    return y - inner.y;
+  }
 
   async function run(action) {
     const key = `${action.module.id}.${action.rpc.name}`;
-    state.results[key] = {pending: true}; panel.invalidate(); app.pulse(action.module.id);
+    state.results[key] = {pending: true}; panel.invalidate();
     try {
       const answer = await gateway.callRpc(action.module.id, action.rpc.name, action.kwargs);
       state.results[key] = {ok: !!answer.ok, at: performance.now()};
@@ -56,7 +126,7 @@ export function openControl(app) {
     if (controls.drives.length > 1) {
       const index = controls.drives.indexOf(target), row = area.cutTop(48, 8);
       ui.text('Sends to', row.x, row.cy, {size: SIZE.sm, color: ui.tone('muted')});
-      ui.button(new Rect(row.x + 90, row.y, row.w - 90, row.h), short(target), () => { controls.driveKey = controls.drives[(index + 1) % controls.drives.length].key; }, {id: 'drive:target', size: SIZE.sm, tone: 'muted', sub: `${index + 1} of ${controls.drives.length} · ${target.type.split('.')[1]} → ${target.readers.map(words).join(', ')}`});
+      ui.button(new Rect(row.x + 90, row.y, row.w - 90, row.h), short(target), () => { controls.selectDrive(controls.drives[(index + 1) % controls.drives.length].key); }, {id: 'drive:target', size: SIZE.sm, tone: 'muted', sub: `${index + 1} of ${controls.drives.length} · ${target.type.split('.')[1]} → ${target.readers.map(words).join(', ')}`});
     } else {
       ui.text(`${target.topic}  →  ${target.readers.map(words).join(', ')}`, area.x, area.cutTop(26, 6).cy, {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: area.w});
     }
@@ -85,18 +155,43 @@ export function openControl(app) {
   }
 
   function drawHeadset(ui, area) {
+    const startY = area.y;
     const xr = controls.xr, owns = xr.ownsInputs;
+    if (xr.binding?.body) {
+      ui.toggle(area.cutTop(40, 8), 'Require body tracking on XR entry', app.xr.requireBodyTracking, on => {
+        app.xr.requireBodyTracking = on; app.xr.dispatchEvent(new Event('change'));
+      }, {id: 'xr:require-body', enabled: !app.xr.presenting && !app.xr.entering});
+      const request = app.xr.lastSessionRequest;
+      const note = request?.error ? `${request.error.name}: ${request.error.message}` : app.xr.presenting
+        ? 'Exit XR to change the requirement for your next session.'
+        : 'Enable this, then press MIXED or VR. The browser must provide body tracking or report why it cannot.';
+      const used = ui.wrap(note, new Rect(area.x, area.y, area.w, 0), {size: SIZE.xs, color: ui.tone(request?.error ? 'danger' : 'muted'), maxLines: 6});
+      area.cutTop(used + 12, 0);
+    }
     if (xr.calibration.available) ui.button(area.cutTop(44, 10), 'ARM CALIBRATION', () => openArmCalibration(app, panel),
       {id: 'xr:calibration', tone: 'primary', size: SIZE.sm, sub: 'Shoulders · neutral · reach · saved profiles'});
-    ui.button(area.cutTop(48, 12), xr.busy ? 'CONNECTING…' : xr.enabled ? 'STOP HEADSET ARMS' : 'ENABLE HEADSET ARMS',
+    const headsetLabel = xr.binding?.body ? 'HEADSET' : 'HEADSET ARMS';
+    ui.button(area.cutTop(48, 12), xr.busy ? 'CONNECTING…' : xr.enabled ? `STOP ${headsetLabel}` : `ENABLE ${headsetLabel}`,
       () => owns ? xr.stop() : xr.start(), {id: 'xr:enable', enabled: owns || (controls.armed && app.xr.presenting), tone: owns ? 'warn' : 'primary', on: owns, size: SIZE.sm});
+    const home = controls.armHome;
+    if (home.provider) {
+      ui.button(area.cutTop(48, 8), home.active ? 'CANCEL RETURN HOME' : 'RETURN ARMS HOME',
+        () => home.active ? home.cancel() : home.start(), {id: 'arms:home', enabled: home.active || (controls.armed && !home.busy), tone: home.active ? 'warn' : 'primary', size: SIZE.sm,
+          sub: home.error || (home.active ? 'Moving · tracking paused' : home.status?.state === 'reached' ? 'Home reached · enable headset arms to resume' : 'Pauses tracking · keep arm paths clear · torso stays put')});
+    }
     const note = !controls.armed ? 'Arm the controls first.' : !app.xr.presenting ? 'Enter VR or MIXED to use tracked controllers.' :
-      xr.error || (!xr.enabled ? 'Enable to select headset input for the robot.' : xr.mode === 'hands' ? (xr.targets.pad && app.pointers.padInfo.length ? 'Disable arm tracking with the enable button before using panels. While tracking, all buttons and sticks belong to the robot.' : 'Your hands are selected. The enable button you hold starts and stops the arms.') : 'Headset input selected. Release each grip before engaging.');
+      xr.error || (xr.busy ? `Connecting: ${xr.startupStage || 'starting'}…` : null) || (!xr.enabled ? 'Enable to select headset input for the robot.' : 'Headset input selected. Use the backend controls described below.');
     const used = ui.wrap(note, new Rect(area.x, area.y, area.w, 0), {size: SIZE.sm, color: ui.tone(xr.error ? 'danger' : 'muted'), maxLines: 3});
     area.cutTop(used + 16, 0);
+    if (xr.binding?.body) {
+      const count = xr.bodyTracking.jointCount;
+      const unavailable = app.xr.session?.enabledFeatures && ![...app.xr.session.enabledFeatures].includes('body-tracking');
+      const status = unavailable ? 'NOT ENABLED IN THIS XR SESSION' : !xr.enabled ? 'OFF' : count ? `${count} JOINTS RECEIVED` : 'NO JOINTS RECEIVED';
+      ui.text(`BODY · ${status}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(count ? 'ok' : 'muted'), max: area.w});
+    }
     for (const side of ['left', 'right']) {
       const hand = xr.hands[side], hands = xr.enabled && xr.mode === 'hands';
-      const status = !xr.enabled ? 'OFF' : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'HOLD BOTH GRIPS TO MOVE';
+      const status = !xr.enabled ? 'OFF' : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'CONTROLLER TRACKED';
       ui.text(`${side.toUpperCase()} · ${status}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(hand.engaged || (hands && hand.tracked) ? 'ok' : 'muted'), max: area.w});
     }
     // A gamepad the browser has, and the buttons it says are down: what the page reads of it can be seen.
@@ -105,12 +200,13 @@ export function openControl(app) {
       ui.text(`GAMEPAD · ${pad.id}${pressed}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(pad.hands ? 'ok' : 'warn'), max: area.w});
     }
     const usesHands = xr.enabled ? xr.mode === 'hands' : [...(app.xr.session?.inputSources ?? [])].some(input => input.hand);
-    const help = usesHands ? 'Point with your hands. Gamepad triggers (ZL / ZR) or the primary face button select panels without pinching. Shoulder buttons grab panels in desktop mode.\n\nAfter enabling teleop, release all buttons, then use the robot’s enable control. Panel clicks stay with the desktop until released. STOP or making controls SAFE returns to desktop interaction.' :
-      'Hold BOTH middle-finger grips, then move the controllers to move the arms. Release either grip to hold both arms and reposition your hands. While gripping, the index trigger closes the gripper; release opens it.\n\nHold the right stick down to drive with the sticks. Release grips to click panels. STOP or making controls SAFE ends headset arm control.';
-    const height = ui.wrap(help, new Rect(area.x, area.y + 8, area.w, 0), {size: SIZE.sm, maxLines: 12, lineHeight: 1.45});
+    const help = xr.help || (usesHands ? 'Point with your hands. Gamepad triggers (ZL / ZR) or the primary face button select panels without pinching. Shoulder buttons grab panels in desktop mode.\n\nAfter enabling teleop, release all buttons, then use the robot’s enable control. Panel clicks stay with the desktop until released. STOP or making controls SAFE returns to desktop interaction.' :
+      'Controller poses and buttons go to the selected backend, which defines arm engagement, mode switches and gripper controls. Follow its controller instructions. STOP or making controls SAFE ends headset input.');
+    const height = ui.wrap(help, new Rect(area.x, area.y + 8, area.w, 0), {size: SIZE.sm, maxLines: 24, lineHeight: 1.45});
     area.cutTop(height + 24, 0);
     const choices = xr.binding?.selector?.rpcs.find(rpc => rpc.name === 'select_teleop_source')?.params.find(param => param.name === 'source')?.choices || [];
     for (const source of choices.filter(source => source !== 'webxr' && source !== 'hands')) ui.button(area.cutTop(40, 8), `USE ${String(source).toUpperCase()} INPUT`, () => xr.selectSource(source), {id: `xr:source:${source}`, enabled: controls.armed && !xr.busy, tone: 'muted', size: SIZE.sm});
+    return area.y - startY;
   }
 
   function drawSet(ui, inner) {
@@ -152,13 +248,28 @@ export function openControl(app) {
       ui.toggle(row, `${short(target)}  → ${target.readers.map(words).join(', ')}`, !!controls.values.get(target.key), on => controls.setSwitch(target, on), {id: `switch:${target.key}`, enabled: armed});
       y += 50; ui.hair(inner.x, y - 2, inner.r, y - 2);
     }
+    return y - inner.y;
+  }
+
+  function drawNavigate(ui, inner) {
+    let y = inner.y;
+    const enabled = controls.canNavigate;
+    const note = controls.aiming ? 'Click the floor to send one goal. Dragging never sends a goal.'
+      : 'Choose a goal input, then click the floor. In a headset, point and press the primary button.';
+    y += ui.wrap(enabled ? note : 'Arm the controls and show the live map to navigate. Stop headset arms first.',
+      new Rect(inner.x, y, inner.w, 0), {size: SIZE.sm, color: ui.tone(controls.aiming ? 'warn' : 'muted'), maxLines: 4, lineHeight: 1.4}) + 16;
     for (const target of controls.goals) {
-      const row = new Rect(inner.x, y, inner.w, 60), aiming = controls.aiming === target;
-      ui.text(short(target), row.x, row.y + 18, {size: SIZE.md, weight: 500, max: row.w - 170});
-      ui.text(aiming ? 'now press a point on the table' : `${target.type.split('.')[1]} → ${target.readers.map(words).join(', ')}`, row.x, row.y + 42, {size: SIZE.xs - 1, family: 'mono', color: ui.tone(aiming ? 'warn' : 'muted'), max: row.w - 170});
-      ui.button(new Rect(row.r - 150, row.y + 10, 150, 40), aiming ? 'CANCEL' : 'POINT AT IT', () => controls.aim(target), {id: `aim:${target.key}`, size: SIZE.xs, on: aiming, tone: aiming ? 'warn' : 'primary', enabled: armed});
-      y += 64; ui.hair(inner.x, y - 2, inner.r, y - 2);
+      const aiming = controls.aiming === target;
+      ui.text(short(target), inner.x, y + 16, {size: SIZE.sm, family: 'mono', max: inner.w}); y += 30;
+      ui.text(`${target.type.split('.')[1]} → ${target.readers.map(words).join(', ')}`, inner.x, y + 12,
+        {size: SIZE.xs, color: ui.tone('muted'), max: inner.w}); y += 28;
+      ui.button(new Rect(inner.x, y, inner.w, 44), aiming ? 'CANCEL FLOOR PICK' : 'CLICK FLOOR TO NAVIGATE',
+        () => controls.aim(target), {id: `aim:${target.key}`, size: SIZE.sm, on: aiming, tone: aiming ? 'warn' : 'primary', enabled}); y += 56;
+      if (target.writers.length) y += ui.wrap(`Also written by ${target.writers.map(words).join(', ')}. Prefer the operator click input.`,
+        new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('warn'), maxLines: 3}) + 8;
     }
+    y += ui.wrap('A sent goal is handled by the blueprint navigator. Cancel floor pick only cancels your next click.',
+      new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('muted'), maxLines: 3, lineHeight: 1.4});
     return y - inner.y;
   }
 
@@ -232,26 +343,37 @@ export function openControl(app) {
     id, title: 'Control', glyph: 'robot', width: 0.46, height: app.dock.sideHeight(0.66), onClose: () => app.dock.close(id),
     draw(ui, content) {
       const armed = controls.armed;
-      panel.tag = armed ? 'ARMED' : 'SAFE';
+      panel.tag = controls.estopLatched ? 'E-STOP' : armed ? 'ARMED' : 'INPUTS OFF';
       if (!armed) state.targets = {};
       if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
       const top = content.cutTop(52, 12);
-      ui.button(top.cutRight(150, 10), 'STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true, enabled: controls.drives.length > 0 || controls.xr.ownsInputs});
-      ui.button(top, armed ? 'ARMED · press to make safe' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any});
+      ui.button(top.cutRight(150, 10), 'E-STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true});
+      ui.button(top, armed ? 'ARMED · press to disable input' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
+      if (controls.estopStatus) {
+        const used = ui.wrap(controls.estopStatus, new Rect(content.x, content.y, content.w, 0), {size: SIZE.xs, color: ui.tone('danger'), maxLines: 4});
+        content.cutTop(used + 8, 0);
+      }
+      const confirmingRestart = state.restartAt !== null && performance.now() - state.restartAt < 3000;
+      if (confirmingRestart) panel.invalidate();
+      ui.button(content.cutTop(38, 10), state.restarting ? 'RESTARTING…' : confirmingRestart ? 'CONFIRM RESTART' : 'RESTART STACK', restart,
+        {id: 'restart-stack', tone: 'warn', size: SIZE.xs, enabled: !state.restarting && app.blueprint.phase === 'running'});
       if (!controls.any) { ui.empty(content, 'This blueprint reads no command streams and has no simple RPCs.'); return; }
       if (controls.statuses.length) drawStatus(ui, content);
       const tabs = [
+        ['tasks', 'TASKS', controls.tasks.providers.length],
         ['headset', 'HEADSET', controls.xr.available ? 1 : 0],
-        ['drive', 'DRIVE', controls.drives.length], ['set', 'SET', controls.numbers.length + controls.switches.length + controls.goals.length],
+        ['navigate', 'NAVIGATE', controls.goals.length], ['drive', 'DRIVE', controls.drives.length],
+        ['set', 'SET', controls.numbers.length + controls.switches.length],
         ['joints', 'JOINTS', controls.joints.length], ['actions', 'ACTIONS', controls.actions.length],
       ].filter(([, , count]) => count > 0);
       if (!tabs.some(([key]) => key === state.tab)) state.tab = tabs[0][0];
       ui.chips(content.cutTop(36, 12), tabs.map(([key, label, count]) => [key, `${label} ${count}`]), state.tab, tab => { state.tab = tab; }, {id: 'tab', size: SIZE.xs});
       if (state.tab !== 'joints') controls.watchJoints(false);
-      if (state.tab === 'headset') drawHeadset(ui, content);
+      if (state.tab === 'tasks') ui.scroll(content, 'tasks', inner => drawTasks(ui, inner));
+      else if (state.tab === 'headset') ui.scroll(content, 'headset', inner => drawHeadset(ui, inner));
       else if (state.tab === 'drive') drawDrive(ui, content);
       else if (state.tab === 'joints') drawJoints(ui, content);
-      else ui.scroll(content, state.tab, inner => state.tab === 'set' ? drawSet(ui, inner) : drawActions(ui, inner));
+      else ui.scroll(content, state.tab, inner => state.tab === 'navigate' ? drawNavigate(ui, inner) : state.tab === 'set' ? drawSet(ui, inner) : drawActions(ui, inner));
     },
   });
   for (const type of ['change', 'drive', 'joints', 'status']) controls.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});

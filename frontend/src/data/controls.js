@@ -8,10 +8,13 @@
 import {gateway} from './gateway.js';
 import {MotionSpeeds} from './motion-speeds.js';
 import {XRControls} from './xr-controls.js';
+import {ArmHome} from './arm-home.js';
+import {TaskControls} from './task-controls.js';
+import {rankDriveTargets} from './drive-routing.js';
+import {navigationTargets, navigationFrame} from './navigation.js';
 
 const DRIVE = ['geometry_msgs.Twist', 'geometry_msgs.TwistStamped'];
 const NUMBER = ['std_msgs.Float32', 'std_msgs.Int32', 'std_msgs.Int8', 'std_msgs.UInt32'];
-const GOAL = ['geometry_msgs.PoseStamped', 'geometry_msgs.PointStamped'];
 const PERIOD = 66; // ms between drive commands
 
 // Desktop's zenoh gateway lets one client at a time publish on a command key: a lease. Every app that
@@ -21,9 +24,6 @@ const LEASE_GROUP = 'dim-spatial-desktop';
 const LEASE_TIMEOUT_MS = 5000;       // the lease outlives a short stall of the link; a drive's deadman does not
 const RETAKE_AFTER_IDLE_MS = 1500;   // taken over, only a new press takes it back, not the hold that was going
 
-// A pose is offered as "point at it on the table" only where a place on the floor is what the stream wants: a
-// navigation goal. A pose for an arm (a cartesian command) must never come from a press on the floor.
-const FLOOR_GOAL = /goal|waypoint|clicked|destination|nav/;
 // A number that is not a quantity (button bits, a mode, a counter) gets no slider.
 const NOT_A_QUANTITY = /button|mask|flag|bits|mode|index|count|seq|_id$/;
 // A stream of joint states that nothing in the blueprint writes is a state the page should not invent, not a command.
@@ -53,12 +53,20 @@ export class Controls extends EventTarget {
     this.ranges = this.load('spatial.ranges'); this.pins = this.load('spatial.pins'); this.modes = this.load('spatial.modes');
     this.heldNumbers = new Map(); this.zeroing = [];
     this.held = new Set();
+    this.estops = []; this.estopStatus = null; this.estopLatched = false; this.estopRun = app.blueprint.runId;
     this.xr = new XRControls(this);
+    this.armHome = new ArmHome(this);
+    this.tasks = new TaskControls(this);
     app.blueprint.addEventListener('modules', () => this.discover());
     addEventListener('keydown', event => this.key(event, true));
     addEventListener('keyup', event => this.key(event, false));
     addEventListener('blur', () => { this.held.clear(); this.keys(); });
     addEventListener('pagehide', () => this.disarm());
+    document.addEventListener('visibilitychange', () => {
+      // A background tab must give up its held pad/sticks and lease. XR has its own session
+      // visibility handler: its canvas may be presented while the desktop document is hidden.
+      if (document.visibilityState === 'hidden' && !this.app.xr?.presenting) this.disarm();
+    });
     this.discover();
   }
 
@@ -69,26 +77,38 @@ export class Controls extends EventTarget {
   // -- what can be controlled -----------------------------------------------------------------------
   discover() {
     const blueprint = this.app.blueprint, found = new Map();
+    if (this.estopRun !== blueprint.runId) {
+      this.disarm(); this.estopStatus = null; this.estopLatched = false; this.estopRun = blueprint.runId;
+    }
+    // The shared coordinator/connection contract; never infer a stop from an arbitrary stop() RPC.
+    this.estops = blueprint.modules.filter(module => module.rpcs.some(rpc => rpc.name === 'set_estop'
+      && rpc.params.some(param => param.name === 'estopped' && param.type === 'bool')
+      && rpc.params.every(param => param.name === 'estopped' || !param.required)));
     this.motionSpeeds.discover(blueprint.modules);
     this.xr.discover(blueprint.modules);
+    this.armHome.discover(blueprint.modules);
+    this.tasks.discover(blueprint.modules);
     for (const module of blueprint.modules) for (const stream of module.streams) {
       if (!stream.key || !stream.type) continue;
-      if (!found.has(stream.key)) found.set(stream.key, {key: stream.key, topic: stream.topic, type: stream.type, readers: [], writers: []});
+      if (!found.has(stream.key)) found.set(stream.key, {key: stream.key, topic: stream.topic, type: stream.type, readers: [], writers: [], ports: []});
       found.get(stream.key)[stream.direction === 'out' ? 'writers' : 'readers'].push(module.name);
+      if (stream.direction !== 'out') found.get(stream.key).ports.push(stream.name);
     }
     // Only what something reads; a stream a module of the blueprint already writes is listed last (two writers fight).
     const commands = [...found.values()].filter(target => target.readers.length).sort((a, b) => a.writers.length - b.writers.length || a.topic.localeCompare(b.topic));
     // A target keeps its identity from one look at the blueprint to the next: it carries what is being sent to it.
     const keep = target => { const known = this.known.get(target.key); if (known) return Object.assign(known, target); this.known.set(target.key, target); return target; };
-    this.drives = commands.filter(target => DRIVE.includes(target.type)).map(keep);
+    this.drives = rankDriveTargets(commands.filter(target => DRIVE.includes(target.type)), blueprint.modules).map(keep);
     this.numbers = commands.filter(target => NUMBER.includes(target.type) && !NOT_A_QUANTITY.test(target.topic)).map(keep);
     this.switches = commands.filter(target => target.type === 'std_msgs.Bool').map(keep);
-    this.goals = commands.filter(target => GOAL.includes(target.type) && FLOOR_GOAL.test(target.topic)).map(keep);
+    this.goals = navigationTargets(commands, blueprint.modules).map(keep);
+    if (!this.goals.includes(this.aiming)) this.aiming = null;
     this.joints = commands.filter(target => target.type === 'sensor_msgs.JointState' && !target.writers.length && !STATE_TOPIC.test(target.topic)).map(target => keep({...target, kind: 'stream', label: target.topic.replace(/^\//, '')}));
     this.states = [...found.values()].filter(target => target.type === 'sensor_msgs.JointState' && target.writers.length).sort((a, b) => Number(/joint_state$/.test(b.topic)) - Number(/joint_state$/.test(a.topic)));
-    if (!this.drives.some(target => target.key === this.driveKey)) this.driveKey = (this.drives.find(target => /cmd_vel$/.test(target.topic)) || this.drives[0])?.key ?? null;
+    if (!this.drives.some(target => target.key === this.driveKey)) this.driveKey = this.drives[0]?.key ?? null;
     this.actions = []; this.statuses = [];
     for (const module of blueprint.modules) for (const rpc of module.rpcs) {
+      if (module === this.armHome.provider && ['home_arms', 'cancel_arm_home'].includes(rpc.name)) continue;
       const pinned = this.pins[`${module.name}.${rpc.name}`], required = rpc.params.filter(param => param.required);
       // An action is an RPC that needs nothing typed: no required parameters, and not a getter. A pin overrides both.
       if (pinned || (!READS.test(rpc.name) && !PLUMBING.test(rpc.name) && !required.length)) this.actions.push({module, rpc, pinned: !!pinned, kwargs: pinned?.kwargs || {}});
@@ -102,7 +122,7 @@ export class Controls extends EventTarget {
     this.emit();
   }
 
-  get any() { return this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
+  get any() { return this.tasks.providers.length > 0 || this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
 
   get settingNumbers() { const keys = this.motionSpeeds.keys; return this.numbers.filter(target => !keys.has(target.key)); }
 
@@ -121,6 +141,7 @@ export class Controls extends EventTarget {
 
   // -- arming ---------------------------------------------------------------------------------------
   arm(on) {
+    if (on && this.estopLatched) { this.app.toast('Emergency stop requested. Restart the robot stack before rearming.', 'danger'); return; }
     if (on === this.armed) return;
     if (!on) { this.disarm(); return; }
     this.armed = true; this.emit();
@@ -128,7 +149,9 @@ export class Controls extends EventTarget {
 
   disarm() {
     const was = this.armed;
+    this.goalRequest = (this.goalRequest || 0) + 1;
     this.xr.stop();
+    void this.armHome.cancel();
     this.armed = false; this.aiming = null; this.held.clear();
     for (const input of Object.values(this.inputs)) input.fill(0);
     if (this.moving) { this.send([0, 0, 0]); this.moving = false; }
@@ -142,18 +165,31 @@ export class Controls extends EventTarget {
     if (was) this.emit();
   }
 
-  // Stop everything that moves by velocity, armed or not.
-  stop() {
-    this.xr.stop();
-    for (const input of Object.values(this.inputs)) input.fill(0);
-    this.held.clear(); this.heldNumbers.clear();
-    // A stop is worth taking the controls for, from whoever has them. Unarmed, they are given back right after.
+  // Emergency stop is independent of arming, XR ownership and command-stream leases.
+  async stop() {
+    const targets = [...this.estops], run = this.app.blueprint.runId;
+    this.estopLatched ||= targets.length > 0;
+    this.estopStatus = targets.length ? 'Requesting emergency stop…' : 'E-stop unavailable: this blueprint exposes no set_estop RPC.';
+    // Dispatch every stop before touching local publishers. One failed endpoint must not delay the rest.
+    const requests = targets.map(module => gateway.callRpc(module.id, 'set_estop', {estopped: true}, {timeout: 3000}));
+    this.disarm();
     this.stopping = true;
     for (const target of this.drives) this.publish(target, this.twist(target, [0, 0, 0]));
     this.stopping = false;
     if (!this.armed) setTimeout(() => { if (!this.armed) this.releaseLease(); }, 1000);
     this.moving = false; this.command = [0, 0, 0];
-    this.app.toast('Headset arms stopped; stop sent on every drive stream', 'warn');
+    this.emit();
+    const answers = await Promise.allSettled(requests);
+    if (run !== this.app.blueprint.runId) return;
+    const failures = answers.flatMap((answer, index) => {
+      const error = answer.status === 'rejected' ? answer.reason?.message || String(answer.reason)
+        : !answer.value?.ok || answer.value.result === false ? answer.value?.error || 'stop refused' : null;
+      return error ? [`${targets[index].id}: ${error}`] : [];
+    });
+    this.estopStatus = !targets.length ? this.estopStatus : failures.length
+      ? `E-STOP UNCONFIRMED — ${failures.join('; ')}`
+      : `Emergency stop acknowledged by ${targets.length} backend${targets.length === 1 ? '' : 's'}. Restart required before rearming.`;
+    this.app.toast(this.estopStatus, failures.length || !targets.length ? 'danger' : 'warn');
     this.emit();
   }
 
@@ -175,8 +211,11 @@ export class Controls extends EventTarget {
 
   take() {
     const lease = this.lease, client = this.bus.client;
+    const request = lease.request = (lease.request || 0) + 1;
     lease.status = 'taking'; lease.again = false;
     lease.taking = client.lease({group: LEASE_GROUP, publish: lease.keys, subscribe: [], allowTakeover: true, timeoutMs: LEASE_TIMEOUT_MS}).then(handle => {
+      // Hiding/disarming can win the race with the grant. Do not keep ownership for that old press.
+      if (lease.request !== request) return handle.release().catch(() => {});
       lease.handle = handle; lease.status = 'held'; lease.reason = null;
       handle.onLost(reason => {
         if (lease.handle !== handle || reason === 'renewed' || reason === 'released') return;
@@ -185,15 +224,16 @@ export class Controls extends EventTarget {
         if (taken && this.armed) this.app.toast('Another app took over the robot\'s controls. Your next press takes them back.', 'warn', 6);
         this.emit();
       });
-    }).catch(error => { lease.status = 'refused'; lease.reason = error.message; })
-      .finally(() => { lease.taking = null; this.emit(); if (lease.again && this.armed) this.take(); });
+    }).catch(error => { if (lease.request === request) { lease.status = 'refused'; lease.reason = error.message; } })
+      .finally(() => { if (lease.request !== request) return; lease.taking = null; this.emit(); if (lease.again && this.armed) this.take(); });
     this.emit();
     return lease.taking;
   }
 
   releaseLease() {
     const lease = this.lease, handle = lease.handle;
-    lease.handle = null; lease.status = 'off'; lease.reason = null; lease.keys = []; lease.again = false;
+    lease.request = (lease.request || 0) + 1;
+    lease.handle = null; lease.status = 'off'; lease.reason = null; lease.keys = []; lease.again = false; lease.taking = null;
     handle?.release?.().catch(() => {});
   }
 
@@ -217,15 +257,38 @@ export class Controls extends EventTarget {
     return entry;
   }
 
-  publish(target, bytes) {
+  publish(target, bytes, {context, valid, onResult} = {}) {
     if (!bytes || !this.bus.live) return false;
-    const entry = this.entry(target), put = () => { try { entry.publisher.put(bytes); } catch (error) { console.warn(`publish ${target.topic}:`, error.message); } };
+    const entry = this.entry(target), now = performance.now();
+    const metrics = entry.metrics ??= {attempts: 0, offered: 0, skipped: {}, maxAttemptGapMs: 0, lastAttemptAt: null};
+    if (metrics.lastAttemptAt !== null) metrics.maxAttemptGapMs = Math.max(metrics.maxAttemptGapMs, now - metrics.lastAttemptAt);
+    metrics.lastAttemptAt = now; metrics.attempts++;
+    const skip = reason => { metrics.skipped[reason] = (metrics.skipped[reason] || 0) + 1; metrics.lastSkip = {reason, at: Date.now()}; return false; };
+    const put = () => {
+      try { entry.publisher.put(bytes, context ? {context} : undefined); metrics.offered++; return true; }
+      catch (error) { console.warn(`publish ${target.topic}:`, error.message); return skip('put_error'); }
+    };
     const taking = this.claim(target.key);
+    // A discrete floor click may wait for its lease, but must never survive disarm, replacement,
+    // a lost connection, or a refused lease. Report the actual offer, not the pending request.
+    if (valid) {
+      const request = this.lease.request;
+      const send = () => {
+        const allowed = valid() && this.bus.live && this.lease.request === request
+          && (typeof this.bus.client?.lease !== 'function' || this.lease.status === 'held');
+        const sent = allowed ? put() : skip('cancelled_or_no_lease');
+        onResult?.(sent); return sent;
+      };
+      if (taking) { taking.then(send); return true; }
+      return send();
+    }
     // Live tracking never waits in a promise and replays old poses after a lease/reconnect.
     if (target.live) {
-      if (!this.armed || taking || this.lease.status !== 'held' || entry.publisher.state !== 'open' || entry.publisher.blocked ||
-          entry.publisher.channel?.readyState !== 'open' || entry.publisher.channel.bufferedAmount > 16384) return false;
-      put(); return true;
+      const reason = !this.armed ? 'not_armed' : taking ? 'taking_lease' : this.lease.status !== 'held' ? 'lease_not_held'
+        : entry.publisher.state !== 'open' ? 'publisher_not_open' : entry.publisher.blocked ? 'publisher_blocked'
+        : entry.publisher.channel?.readyState !== 'open' ? 'channel_not_open'
+        : entry.publisher.channel.bufferedAmount > 16384 ? 'channel_backlog' : null;
+      return reason ? skip(reason) : put();
     }
     // A stream of velocity commands goes out at once (the next one is 66 ms away); a single command waits for the lease.
     if (taking && !DRIVE.includes(target.type)) taking.then(put); else put();
@@ -241,6 +304,14 @@ export class Controls extends EventTarget {
 
   // -- driving --------------------------------------------------------------------------------------
   get drive() { return this.drives.find(target => target.key === this.driveKey) || null; }
+
+  selectDrive(key) {
+    if (key === this.driveKey || !this.drives.some(target => target.key === key)) return;
+    // Stop the old route before changing it; a held input must not transfer to another actuator.
+    this.disarm();
+    this.driveKey = key; this.command = [0, 0, 0]; this.emit();
+    this.app.toast('Drive target changed. Arm controls to drive.', 'info');
+  }
 
   // Pad, keys and sticks each hold an input (forward, left, turn-left; each -1..1). The largest wins per axis.
   setInput(source, forward, left, turn) {
@@ -347,18 +418,30 @@ export class Controls extends EventTarget {
 
   setSwitch(target, on) { if (!this.armed) return; this.values.set(target.key, on); this.publish(target, this.encode(target.type, {data: on})); this.emit(); }
 
-  // -- goals: the next press on the table is where the pose goes --------------------------------------
-  aim(target) { this.aiming = this.aiming === target || !this.armed ? null : target; this.emit(); }
+  // -- goals: one completed click on the live map ---------------------------------------------------
+  get canNavigate() { return this.armed && this.bus.live && !this.xr.sceneInputLocked && !this.app.replay?.active && !this.app.scenes?.active; }
+  aim(target) {
+    this.goalRequest = (this.goalRequest || 0) + 1;
+    this.aiming = this.aiming === target || !this.canNavigate || !this.goals.includes(target) ? null : target;
+    this.emit();
+  }
 
   // point: in the fixed frame. Returns whether a goal was waiting for it.
   place(point) {
     const target = this.aiming;
-    if (!target || !this.armed) return false;
+    if (!target || !this.canNavigate) return false;
+    const frame = navigationFrame(this.app.layers, target);
+    if (!frame || ![point.x, point.y, point.z].every(Number.isFinite)) {
+      this.app.toast('Cannot send a goal until the live map has a known coordinate frame.', 'warn'); return true;
+    }
     this.aiming = null;
-    const frame = this.app.layers.tf.root || 'world', position = {x: point.x, y: point.y, z: point.z};
+    const request = this.goalRequest = (this.goalRequest || 0) + 1;
+    const position = {x: point.x, y: point.y, z: point.z};
     const value = target.type === 'geometry_msgs.PointStamped' ? {header: header(frame), point: position} : {header: header(frame), pose: {position, orientation: {x: 0, y: 0, z: 0, w: 1}}};
-    const sent = this.publish(target, this.encode(target.type, value));
-    this.app.toast(sent ? `${target.topic} ← (${point.x.toFixed(2)}, ${point.y.toFixed(2)}) in ${frame}` : `Could not send to ${target.topic}`, sent ? 'ok' : 'danger');
+    const result = sent => this.app.toast(sent ? `Goal sent: (${point.x.toFixed(2)}, ${point.y.toFixed(2)}) in ${frame}` : `Goal not sent to ${target.topic}`, sent ? 'ok' : 'danger');
+    const bytes = this.encode(target.type, value);
+    if (!bytes) result(false);
+    else this.publish(target, bytes, {valid: () => this.canNavigate && this.goalRequest === request && this.goals.includes(target) && navigationFrame(this.app.layers, target) === frame, onResult: result});
     this.emit();
     return true;
   }
@@ -413,6 +496,7 @@ export class Controls extends EventTarget {
     if (!on) { clearInterval(this.statusTimer); this.statusTimer = null; return; }
     if (this.statusTimer) return;
     const read = async () => {
+      await this.tasks.refresh();
       await this.motionSpeeds.refresh();
       for (const entry of this.statuses.slice(0, 4)) {
         try { const answer = await gateway.callRpc(entry.module.id, entry.rpc.name, {}); entry.value = answer.ok ? answer.result : null; entry.error = answer.ok ? null : answer.error; }

@@ -28,6 +28,13 @@ async function request(path, {method = 'GET', body, timeout = 15000} = {}) {
 
 const segment = encodeURIComponent;
 
+async function upload(path, bytes) {
+  const response = await fetch(url(path), {method: 'POST', body: bytes, signal: AbortSignal.timeout(120000)});
+  const data = await response.json();
+  if (!response.ok) throw new GatewayError(response.status, data.error || `HTTP ${response.status}`);
+  return data;
+}
+
 // An answer of this app's server that carries bytes: [uint32 length of a JSON header][header][bytes].
 // The header is padded so the bytes start on a multiple of four and can be viewed as typed arrays.
 async function binary(path, {timeout = 120000} = {}) {
@@ -47,16 +54,26 @@ async function binary(path, {timeout = 120000} = {}) {
 }
 
 export const gateway = {
+  liveModel: {
+    prepare: bytes => upload('api/scenes/live', bytes),
+    asset: (id, key, bytes) => upload(`api/scenes/live/${segment(id)}/assets/${segment(key)}`, bytes),
+    build: id => request(`api/scenes/live/${segment(id)}/build`, {method: 'POST', timeout: 120000}),
+    file: id => url(`api/scenes/live/${segment(id)}/file/model.glb`).href,
+  },
   // -- the running blueprint ------------------------------------------------------------------------
   active: () => request('../../gateways/dimos/active'),
   modules: () => request('../../gateways/dimos/active/modules'),
   stats: () => request('../../gateways/dimos/active/stats'),
   log: (after, level = 'info') => request(`../../gateways/dimos/active/log?limit=200&level=${segment(level)}${after == null ? '' : `&after=${after}`}`),
   // A direct call on a module instance. Only ever from a user's press: this is what a button does.
-  callRpc: (id, name, kwargs = {}) => request(`../../gateways/dimos/active/modules/${segment(id)}/rpcs/${segment(name)}`, {method: 'POST', body: {kwargs}, timeout: 120000}),
+  callRpc: (id, name, kwargs = {}, {timeout = 120000} = {}) => request(`../../gateways/dimos/active/modules/${segment(id)}/rpcs/${segment(name)}`, {method: 'POST', body: {kwargs}, timeout}),
   restartModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/restart`, {method: 'POST', body: {}, timeout: 60000}),
   stopModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/stop`, {method: 'POST', body: {}, timeout: 60000}),
   stop: () => request('../../gateways/dimos/active/stop', {method: 'POST', body: {}, timeout: 30000}),
+  // Repeat the actual stack, including a CLI launch's choices and environment. The Launcher's
+  // relaunch repeats its last saved launch, which may belong to a different robot.
+  // No body: even {} asks the gateway to validate a replacement launch instead.
+  relaunch: () => request('../../gateways/dimos/active/relaunch', {method: 'POST', timeout: 60000}),
 
   // -- what could run -------------------------------------------------------------------------------
   blueprints: () => request('../../gateways/dimos/catalog/blueprints', {timeout: 30000}),
@@ -69,7 +86,6 @@ export const gateway = {
 
   // -- the Launcher: it adds the user's saved config to a launch, the gateway keeps none -------------
   launch: (blueprint, config) => request('../@launcher/launch', {method: 'POST', body: config ? {blueprint, config} : {blueprint}, timeout: 30000}),
-  relaunch: () => request('../@launcher/relaunch', {method: 'POST', body: {}, timeout: 60000}),
 
   // -- this app's own server: the code behind an RPC, and agent sessions (Claude Code, Codex) --------
   source: (cls, method) => request(`api/source?class=${segment(cls)}&method=${segment(method)}`),

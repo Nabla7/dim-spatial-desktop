@@ -2,6 +2,7 @@
 // which topics join them, and how busy each topic and process is. Nothing here knows any robot:
 // every panel and every hologram is built from this model, so a new blueprint needs no new code.
 import {gateway} from './gateway.js';
+import {applyRates, processFor} from './stats-model.js';
 import {parseKey, shortType} from './bus.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -39,9 +40,11 @@ export class Blueprint extends EventTarget {
     catch (error) { if (this.reachable) { this.reachable = false; this.emit('change'); } throw error; }
     const launch = active.launch || null, phase = active.running ? (launch?.phase === 'stopping' ? 'stopping' : 'running') : (launch?.phase || 'stopped');
     const name = active.blueprint || (phase !== 'stopped' ? launch?.blueprint : null) || null;
+    const runChanged = active.runId !== this.runId;
     const changed = active.running !== this.running || active.runId !== this.runId || phase !== this.phase || name !== this.name
       || (launch?.output?.length ?? 0) !== (this.launch?.output?.length ?? 0);
     Object.assign(this, {running: !!active.running, runId: active.runId, phase, name, launch, startedAt: active.startedAt || launch?.startedAt || null});
+    if (runChanged) { this.stats = null; this.statsError = null; this.ratesError = null; this.ratesUp = false; }
     if (!this.running) {
       if (this.modules.length) { this.modules = []; this.topics = new Map(); this.modulesFor = null; this.stats = null; this.emit('modules'); }
     } else if (this.modulesFor !== this.runId || !this.modules.length) await this.loadModules();
@@ -84,22 +87,32 @@ export class Blueprint extends EventTarget {
   // Desktop counts messages per topic for as long as someone keeps asking.
   async pollRates() {
     if (!this.running) return;
-    const answer = await gateway.rates();
-    this.ratesUp = !!answer.up;
-    const seen = new Set();
-    for (const rate of answer.topics || []) {
-      const key = `dimos${rate.topic}${rate.type ? `/${rate.type}` : ''}`, topic = this.topics.get(key);
-      if (!topic) continue;
-      topic.hz = rate.hz || 0; topic.bps = rate.bps || 0; topic.history = rate.history || []; seen.add(key);
+    const run = this.runId;
+    try {
+      const answer = await gateway.rates();
+      if (run !== this.runId) return;
+      this.ratesUp = !!answer.up; this.ratesError = answer.error || null;
+      applyRates(this.topics, answer);
+    } catch (error) {
+      if (run !== this.runId) return;
+      this.ratesUp = false; this.ratesError = error.message;
+      applyRates(this.topics, {up: false});
     }
-    for (const [key, topic] of this.topics) if (!seen.has(key)) { topic.hz = 0; topic.bps = 0; }
     this.emit('rates');
   }
 
   async pollStats() {
     if (!this.running) return;
-    const stats = await gateway.stats();
-    this.stats = stats.up ? stats : null;
+    const run = this.runId;
+    try {
+      const stats = await gateway.stats();
+      if (run !== this.runId) return;
+      this.stats = stats; this.statsError = null;
+    } catch (error) {
+      if (run !== this.runId) return;
+      this.statsError = error.message;
+      if (this.stats) this.stats = {...this.stats, stale: true};
+    }
     this.emit('stats');
   }
 
@@ -107,8 +120,7 @@ export class Blueprint extends EventTarget {
 
   // The process a module runs in (dtop's sample), if stats are flowing.
   processOf(module) {
-    const workers = this.stats?.workers || [];
-    return workers.find(worker => (worker.modules || []).some(name => name === module.name || name.toLowerCase() === module.id.split(':').pop())) || null;
+    return processFor(module, this.modules, this.stats);
   }
 
   // Module-to-module links: one per (writer, reader, topic).

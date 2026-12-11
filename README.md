@@ -24,12 +24,14 @@ every panel and every hologram is built from what the dimos gateway says is runn
   | `sensor_msgs.PointCloud2` | points coloured by height (a dense map as dots, a scan as light) |
   | depth `Image` + colour `Image` + `CameraInfo` | a textured surface where the camera sees it |
   | `sensor_msgs.Image` alone | a frustum with the picture on its far end |
-  | URDF from `UrdfManager` (`/render_file_request`, `/file_info`) | the robot as a hologram or a solid; other models as scenery |
+  | USD or URDF (`/render_file_request`, `/file_info`) | the robot as a hologram or a solid, with each body following tf |
   | `nav_msgs.Odometry`, `PoseStamped` | a marker with a trail |
   | `nav_msgs.Path`, `nav_msgs.OccupancyGrid` | a line, a textured plane |
   | `tf2_msgs.TFMessage` | frame axes |
 
   A camera's row has **SCREEN**: the camera as a screen of its own (below).
+  Live USD models use the scene converter to produce glTF in each body's local frame.
+  The app caches the received model and its assets; it never changes the simulation's description.
 - **Control**: the robot's controls, found from the blueprint (below).
 - **Record**: episodes for training, when the blueprint records them: start, save, discard (below).
 - **Agent**: a chat with Claude Code or Codex on this machine, or with the agent of an agentic blueprint (below).
@@ -41,6 +43,10 @@ Desktop is told what the app shows, so an agent that asks Desktop can know what 
 `POST /gateways/desktop/views/<app>/highlight {"kind": "module", "id": "<module id>"}` flashes that module.
 
 ## Panels that stay
+
+**View → Follow robot · keep centered** keeps the live robot's base at the center of the table
+without changing the zoom, floor height or viewing angle. Moving the world manually turns following
+off; switch it on again to recenter. The same toggle is also available in **Layers**.
 
 On a screen, each side holds one tool: the next panel you open there takes its place. Three things stay:
 
@@ -92,7 +98,7 @@ RPCs that the blueprint's own start-up calls (`deliver_*`) fold away under the o
 | a `Twist` stream a module reads | **DRIVE**: a pad, keys `W S` (forward, back) `A D` (turn) `Q E` (slide), `Space` stops; in a headset the left stick moves and the right stick turns |
 | paired `webxr_pose: PoseStamped` and `webxr_joy: Joy` inputs | **HEADSET**: tracked controller poses and buttons through the blueprint's existing teleop backend |
 | `Float32`, `Int32`, `Bool` streams | **SET**: a slider or a switch (below) |
-| a `PoseStamped` or `PointStamped` navigation goal | **SET**: POINT AT IT, then press a place on the table |
+| a `PoseStamped` or `PointStamped` navigation goal | **NAVIGATE**: CLICK FLOOR TO NAVIGATE, then click a place on the live map |
 | a `JointState` command stream, or an RPC `(name: str, position: float)` | **JOINTS**: a slider per joint over its limits, with the measured position marked |
 | RPCs that need no arguments, and pinned calls | **ACTIONS**: one button each |
 | `status()` RPCs | a line of what each module reports, read while the panel is open |
@@ -110,6 +116,14 @@ One app at a time may command a robot (the gateway's lease). The first command t
 another app such as Controller; if another app takes it back, the panel says so and your next press
 takes it again.
 
+### Floor navigation and map rendering
+
+Open **Control → NAVIGATE**, arm the controls, select **CLICK FLOOR TO NAVIGATE**, then click the floor. In XR, point at the floor and press/release the primary button. Each selection sends one goal through the blueprint's discovered navigation input and the existing command lease. Remapped input ports work; the operator click input is listed before internal planner goals. Dragging, right-click panning, UI presses and cancelled gestures do not send goals. Scene previews and recorded episodes cannot be navigation targets. The goal uses the displayed map's fixed frame and floor height; it is not a terrain raycast.
+
+**CANCEL FLOOR PICK** cancels the pending selection, not a goal already accepted by the navigator. A refused lease, disarm, STOP or coordinate-frame change discards a click still waiting to be sent.
+
+Point clouds use the same `dimos-react` voxel shader, soft cube lighting and `memworld` height palette as standard Controller, with opaque depth-tested rendering. Map topics default to 10 cm display voxels; this is rendering size, not a change to mapper resolution. The pinned upstream dependency and regeneration command are in [the renderer dependency notes](frontend/vendor/dimos-react/README.md).
+
 ### Tracked arm control in VR
 
 On a hand-tracking headset such as Vision Pro, paired Bluetooth gamepads also work as desktop
@@ -122,6 +136,10 @@ when Safari reports four axis slots for each. Hand tracking supplies the pointin
 after enabling, then use the backend's enable control. Two separate standard-layout halves are
 combined into the same gamepad input as a paired controller. A button used on a panel cannot also
 command the robot until released. **STOP** or **SAFE** restores desktop interaction.
+
+Safari's Cocoa Joy-Con profile is normalized to that positional layout, so the printed **X** and
+**Y** buttons retain their intended backend actions. Generic standard gamepads keep their existing
+mapping. In the JoyLo backend, **X** toggles tracking on and off; release between presses.
 
 After an update, exit the immersive session, reload the page and enter it again; updates do not
 reload an active immersive session.
@@ -341,7 +359,7 @@ In DimOS Desktop's **App Store → Install From URL**, enter
 `https://github.com/Nabla7/dim-spatial-desktop` and select the latest release. Or install this release from a terminal:
 
 ```sh
-dimos-desktop install https://github.com/Nabla7/dim-spatial-desktop --name dim-spatial-desktop --ref v0.1.0
+dimos-desktop install https://github.com/Nabla7/dim-spatial-desktop --name dim-spatial-desktop --ref v0.2.0
 ```
 
 Then open **Spatial Desktop** in Desktop, or `http://127.0.0.1:5555/apps/dim-spatial-desktop/` in its own tab.
@@ -351,6 +369,11 @@ Start a DimOS blueprint to see its robot, cameras and controls. Arm calibration,
 require the corresponding modules in that blueprint; installing this app does not install or start a robot stack.
 
 ### In a headset
+
+Immersive WebXR needs a browser that supports it and a trusted HTTPS connection (or localhost).
+Loading the flat desktop over LAN HTTP works, but does not enable WebXR. The separate native
+visionOS tracking prototype is not part of this release; embedding this page in a WKWebView
+does not itself provide immersive rendering or connect native controller poses to teleoperation.
 
 For a backend offering arm calibration, open **Control → Headset → Arm Calibration**.
 The panel works on desktop and in VR/MIXED: name your operator profile, mark both shoulders, capture a neutral grip,
@@ -436,3 +459,21 @@ AGENTS.md says how the code is laid out and where an addition goes.
 - Mesh files are kept in the browser (IndexedDB) by path. A mesh changed in place under the same path
   stays stale until the site data is cleared.
 - On a standalone headset meshes past 600 000 triangles in total are left out.
+
+
+## Optional runtime tracing
+
+Start a DimOS diagnostics session, then open/reload the ordinary app. The shared
+gateway SDK discovers the active run through `GET diagnostics/session` and uploads
+bounded metadata through `POST diagnostics/browser` on the DimOS gateway. Spatial
+has no private trace store, upload server, retention policy or special capture URL.
+It contributes only its renderer texture, frame-submission and XR observations.
+
+Session readiness and collection are owned by `dimos diagnostics session`; an
+absent/incompatible SDK produces no browser evidence and cannot satisfy readiness.
+The app still works normally when no capture is active. Stop/restart capture never
+silently reconnects command publishers; reload to join a new run.
+
+The app consumes the SDK served by Desktop. The shared gateway changes must be
+released and pinned through Desktop's normal dependency mechanism; a local source
+checkout is not a released dependency.

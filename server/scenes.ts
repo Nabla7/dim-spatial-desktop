@@ -9,6 +9,7 @@
 // robot in it, kept under `scenes/imported` with a manifest. To run a robot in a scene, the same dimos
 // puts the robot of a sim2 blueprint in it and the launch is given that file.
 import { type Answer, container, dirname, exists, follow, home, type Job, json, PythonWorker, readJson, type Runtime, shortHash } from "./worker.ts";
+import { LiveModels } from "./live-models.ts";
 
 export type ScenesApp = { dataDir?: string; dimosDir?: string; dimosPython?: string };
 type Scene = { id: string; name: string; manifest: string | null; usd: string; project: string; where: string; added: boolean; at: number };
@@ -51,6 +52,7 @@ export class Scenes {
   #jobs = new Map<string, Job>();
   #diffs = new Map<string, unknown>();
   #children = new Set<Deno.ChildProcess>();
+  #live: LiveModels | null = null;
 
   constructor(app: ScenesApp) {
     this.#app = app;
@@ -219,8 +221,8 @@ export class Scenes {
   #state(scene: Scene) { return `${this.#store}/state/${scene.id}`; }
 
   // -- the Python that reads scenes -----------------------------------------------------------------------
-  // A scene is read with OpenUSD and compiled with MuJoCo's USD importer. Desktop's own dimos may have
-  // neither, so the checkouts beside it are asked too, and one that also has sim2's loader is preferred.
+  // Prefer the checkout Desktop actually runs. A cached reader from another
+  // checkout must not shadow a newly selected runtime and its hardware schemas.
   #python(): Promise<Runtime> {
     this.#runtime ??= (async () => {
       const probe = async (runtime: Runtime): Promise<string | null> => {
@@ -232,6 +234,12 @@ export class Scenes {
       };
       const named = Deno.env.get("DIMOS_SCENES_PYTHON");
       if (named) return { python: named, cwd: dirname(dirname(dirname(named))) };
+      const declared = this.#app.dimosPython ?? (this.#app.dimosDir ? `${this.#app.dimosDir}/.venv/bin/python` : null);
+      if (declared) {
+        const runtime = {python: declared, cwd: this.#app.dimosDir ?? "/"};
+        if (await probe(runtime)) return runtime;
+        throw new Error("Desktop's selected DimOS environment needs the scene and sim extras to read USD models");
+      }
       const kept = this.#app.dataDir ? await readJson(`${this.#store}/runtime.json`) : null;
       if (kept?.python && await exists(kept.python)) return { python: kept.python, cwd: kept.cwd };
       const candidates: Runtime[] = [];
@@ -509,6 +517,10 @@ export class Scenes {
   async handle(request: Request, parts: string[], url: URL): Promise<Response> {
     const method = request.method;
     try {
+      if (parts[0] === "live") {
+        this.#live ??= new LiveModels(`${this.#store}/live`, () => this.#python());
+        return await this.#live.handle(request, parts.slice(1).map(decodeURIComponent));
+      }
       if (parts[0] !== "library") return json({ error: "not found" }, 404);
       if (parts.length === 1 && method === "GET") {
         const scenes = await this.list(url.searchParams.has("rescan"));

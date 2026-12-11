@@ -11,7 +11,7 @@ export const findCodex = () => findCommand(["codex"], ["~/.codex/packages/standa
 
 export const CODEX_EFFORTS: Choice[] = [{ id: "", label: "default" }, { id: "low", label: "low" }, { id: "medium", label: "medium" }, { id: "high", label: "high" }, { id: "xhigh", label: "xhigh" }];
 
-const CLIENT = { name: "dimos-spatial-desktop", title: "DimOS Spatial Desktop", version: "0.1.0" };
+const CLIENT = { name: "dimos-spatial-desktop", title: "DimOS Spatial Desktop", version: "0.2.0" };
 
 // deno-lint-ignore no-explicit-any
 type Json = any;

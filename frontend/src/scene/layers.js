@@ -3,16 +3,16 @@
 // only while it is shown, so a hidden camera or cloud costs no bandwidth.
 import * as THREE from 'three';
 import {TfTree} from './tf.js';
+import {modelRequest, rootModel} from '../data/hardware-models.js';
 import {Feeds} from './feeds.js';
 import {CloudLayer} from './viz/cloud.js';
 import {RgbdLayer, CameraLayer} from './viz/rgbd.js';
 import {RobotLayer} from './viz/robot.js';
 import {FramesLayer} from './viz/frames.js';
 import {PoseLayer, PathLayer, GridLayer} from './viz/nav.js';
-import {deliveryRate} from './stream-health.js';
 
 const POSE_TYPES = ['nav_msgs.Odometry', 'geometry_msgs.PoseStamped', 'geometry_msgs.PoseWithCovarianceStamped'];
-const IMAGE_TYPES = ['sensor_msgs.Image', 'sensor_msgs.CompressedImage'];
+const IMAGE_TYPES = ['sensor_msgs.Image', 'sensor_msgs.CompressedImage', 'foxglove_msgs.CompressedVideo'];
 const isDepth = topic => /depth/i.test(topic.topic);
 
 export class Layers extends EventTarget {
@@ -90,8 +90,8 @@ export class Layers extends EventTarget {
       else if (topic.type === 'nav_msgs.Path') add(topic.key, () => new PathLayer(this, topic), true);
       else if (topic.type === 'nav_msgs.OccupancyGrid') add(topic.key, () => new GridLayer(this, topic), true);
       else if (topic.type === 'files.File') {
-        const request = topics.find(other => other.type === 'std_msgs.String' && /render_file_request$/.test(other.topic));
-        if (request) add(topic.key, () => new RobotLayer(this, {files: topic, request}), true);
+        const provider = modelRequest(blueprint, topic);
+        if (provider) add(topic.key, () => new RobotLayer(this, {files: topic, ...provider}), true);
       }
     }
     const tfTopics = topics.filter(topic => topic.type === 'tf2_msgs.TFMessage');
@@ -105,7 +105,7 @@ export class Layers extends EventTarget {
     }
     // The transform tree is always fed while something runs: every other layer is placed by it.
     for (const subscription of this.tfSubscriptions) subscription.close();
-    this.tfSubscriptions = tfTopics.map(topic => this.bus.subscribeDecoded(topic.key, {delivery: 'reliable'}, message => this.tf.add(message, performance.now())));
+    this.tfSubscriptions = tfTopics.map(topic => this.bus.subscribeDecoded(topic.key, {delivery: 'reliable', bandwidthPriority: 4}, message => this.tf.add(message, performance.now())));
     if (!tfTopics.length) this.tf.clear();
     if (!blueprint.running) { this.tf.clear(); this.framed = false; this.firstData = 0; this.follow = null; this.autoFollow = true; }
     this.emit();
@@ -116,7 +116,14 @@ export class Layers extends EventTarget {
   frameAll() {
     const box = new THREE.Box3(), robot = this.robotPosition();
     // The lowest link is a wheel's or a foot's centre: the floor is a little under it.
-    if (robot) box.setFromCenterAndSize(robot, new THREE.Vector3(5, 5, 0)).min.z = robot.z - 0.08;
+    if (robot) {
+      const model = this.robotModel();
+      const bounds = model?.bounds?.(), size = bounds?.getSize(new THREE.Vector3());
+      // Frame the measured model, including its height, rather than giving every
+      // robot five metres of empty table. Keep the floor at the lowest link.
+      const span = size ? Math.max(size.x, size.y, size.z, 1) * 1.3 : 5;
+      box.setFromCenterAndSize(robot, new THREE.Vector3(span, span, 0)).min.z = robot.z - 0.08;
+    }
     else {
       for (const layer of this.layers.values()) if (layer.visible && layer.bounds) { const bounds = layer.bounds(); if (bounds && !bounds.isEmpty()) box.union(bounds); }
       if (box.isEmpty()) return false;
@@ -131,35 +138,30 @@ export class Layers extends EventTarget {
   }
 
   robotRoot() {
-    for (const layer of this.layers.values()) if (layer.kind === 'robot' && layer.visible && layer.model) return layer.model.links[0]?.link || null;
-    return null;
+    return this.robotModel()?.rootFrame() || null;
   }
+
+  robotModel() { return rootModel([...this.layers.values()], this.app.blueprint, this.tf); }
 
   setFollow(on) { this.autoFollow = false; this.follow = on ? this.robotRoot() : null; this.emit(); }
 
   robotPosition() {
-    for (const layer of this.layers.values()) if (layer.kind === 'robot' && layer.visible) { const position = layer.position?.(); if (position) return position; }
-    return null;
+    return this.robotModel()?.position() || null;
   }
 
   update(dt, now) {
+    this.feeds.setInteractive(!!this.app.controls?.armed);
     for (const layer of this.layers.values()) if (layer.visible) layer.update(now, dt);
+    const root = this.robotRoot();
+    if (this.autoFollow && root && root !== this.follow) { this.follow = root; this.framed = false; this.emit(); }
     // The first framing waits a moment for data, and for the robot's pose when there is a robot to wait for.
     if (!this.framed && this.layers.size) {
       const waited = now - (this.firstData || (this.firstData = now)), robot = [...this.layers.values()].some(layer => layer.kind === 'robot' && layer.visible);
       if (waited > 1500 && (!robot || this.robotPosition() || waited > 8000)) this.framed = this.frameAll();
     }
-    // Watchdog, every two seconds: a shown layer whose topic is publishing but which has heard nothing lately.
-    if (now - (this.checkedAt || 0) > 2000) {
-      this.checkedAt = now;
-      for (const layer of this.layers.values()) {
-        const sourceRate = layer.topic ? this.app.blueprint.topics.get(layer.topic.key)?.hz || 0 : 0;
-        const rate = deliveryRate(layer.topic?.key, sourceRate, layer.subscriptions);
-        if (!layer.visible || layer.kind === 'robot' || sourceRate < 0.5 || rate <= 0) continue;
-        const silence = now - Math.max(layer.lastAt, layer.restartedAt || 0, layer.shownAt || 0);
-        if (silence > 8000 + 4000 / rate) { console.warn(`layer ${layer.label}: no data for ${Math.round(silence / 1000)} s with ${rate.toFixed(1)} Hz allocated; subscribing again`); layer.restart(); }
-      }
-    }
+    // The gateway owns negotiation, reconnect and stream recovery. A source's rate
+    // does not mean this viewer has finished negotiating or has bandwidth allocated:
+    // restarting layers on silence cancels pending tracks and starts that work over.
     // A robot that drives is kept at the middle of the table until the user takes hold of the world.
     if (this.autoFollow && !this.follow) { const root = this.robotRoot(); if (root && this.tf.knows(root)) { this.follow = root; this.emit(); } }
     if (this.follow) {

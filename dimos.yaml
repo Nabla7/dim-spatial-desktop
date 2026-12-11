@@ -1,5 +1,5 @@
 title: Spatial Desktop
-version: "0.1.0"
+version: "0.2.0"
 spec-version: v1.6
 provides:
   openapi: 3.1.0
@@ -19,19 +19,26 @@ provides:
     - api/scenes/*
 uses:
   "@dimos-gateway":
-    - GET active
-    - GET active/modules
-    - GET active/stats
-    - GET active/log
-    - POST active/stop
-    - POST active/modules/{id}/rpcs/{name}
-    - POST active/modules/{id}/restart
-    - POST active/modules/{id}/stop
-    - GET catalog/blueprints
-    - GET catalog/blueprints/{name}
-    - GET catalog/blueprints/{name}/config
-    - GET history/recordings
-    - GET msgs.js
+    env:
+      DIMOS_APP.dimosDir: The active DimOS checkout used by scene and source readers
+      DIMOS_APP.dimosPython: The active DimOS Python environment used to resolve hardware schemas
+    endpoints:
+      - GET active
+      - GET active/modules
+      - GET active/stats
+      - GET active/log
+      - POST active/stop
+      - POST active/relaunch
+      - POST active/modules/{id}/rpcs/{name}
+      - POST active/modules/{id}/restart
+      - POST active/modules/{id}/stop
+      - GET catalog/blueprints
+      - GET catalog/blueprints/{name}
+      - GET catalog/blueprints/{name}/config
+      - GET history/recordings
+      - GET msgs.js
+      - GET diagnostics/session: {optional: true, description: Discover an explicitly started diagnostic session}
+      - POST diagnostics/browser: {optional: true, description: Shared SDK uploads bounded diagnostic metadata}
   "@desktop-gateway":
     - GET topics/rates
     - GET management/gateways/agent
@@ -39,5 +46,4 @@ uses:
     - PUT views/{app}
   "@launcher":
     - POST launch
-    - POST relaunch
   "@zenoh-gateway": ">=0.5 <0.6"

@@ -22,7 +22,7 @@ export class FramesLayer extends Layer {
     if (tf.version === this.drawn) return;
     this.drawn = tf.version;
     const count = tf.frames.size, theme = this.theme;
-    if (count > this.capacity) {
+    if (!this.capacity || count > this.capacity) {
       this.capacity = Math.max(count, this.capacity * 2, 32);
       this.axes.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.capacity * 18), 3).setUsage(THREE.DynamicDrawUsage));
       this.axes.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.capacity * 18), 3).setUsage(THREE.DynamicDrawUsage));

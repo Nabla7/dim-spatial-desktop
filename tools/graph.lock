@@ -1,0 +1,7 @@
+{
+  "version": "5",
+  "remote": {
+    "https://raw.githubusercontent.com/dimensionalOS/dimos-react/v0.3.23/src/graph/layout.ts": "a9bbe4a5b6b6f2f1e8e994deb39a798ffd859c01d809f15575ae152bec164ce9",
+    "https://raw.githubusercontent.com/dimensionalOS/dimos-react/v0.3.23/src/graph/paths.ts": "58b264d6aab3b557479e904538494d968d8c172e13b064f66343b2c64f906850"
+  }
+}
