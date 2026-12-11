@@ -359,7 +359,7 @@ In DimOS Desktop's **App Store → Install From URL**, enter
 `https://github.com/Nabla7/dim-spatial-desktop` and select the latest release. Or install this release from a terminal:
 
 ```sh
-dimos-desktop install https://github.com/Nabla7/dim-spatial-desktop --name dim-spatial-desktop --ref v0.1.0
+dimos-desktop install https://github.com/Nabla7/dim-spatial-desktop --name dim-spatial-desktop --ref v0.2.0
 ```
 
 Then open **Spatial Desktop** in Desktop, or `http://127.0.0.1:5555/apps/dim-spatial-desktop/` in its own tab.
@@ -369,6 +369,11 @@ Start a DimOS blueprint to see its robot, cameras and controls. Arm calibration,
 require the corresponding modules in that blueprint; installing this app does not install or start a robot stack.
 
 ### In a headset
+
+Immersive WebXR needs a browser that supports it and a trusted HTTPS connection (or localhost).
+Loading the flat desktop over LAN HTTP works, but does not enable WebXR. The separate native
+visionOS tracking prototype is not part of this release; embedding this page in a WKWebView
+does not itself provide immersive rendering or connect native controller poses to teleoperation.
 
 For a backend offering arm calibration, open **Control → Headset → Arm Calibration**.
 The panel works on desktop and in VR/MIXED: name your operator profile, mark both shoulders, capture a neutral grip,
