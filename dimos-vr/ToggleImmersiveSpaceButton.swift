@@ -35,6 +35,7 @@ struct ToggleImmersiveSpaceButton: View {
                                 break
 
                             case .userCancelled, .error:
+                                appModel.tracker.status = "Tracking space was canceled or could not open. Try again."
                                 // On error, we need to mark the immersive space
                                 // as closed because it failed to open.
                                 fallthrough
@@ -49,7 +50,7 @@ struct ToggleImmersiveSpaceButton: View {
                 }
             }
         } label: {
-            Text(appModel.immersiveSpaceState == .open ? "Hide Immersive Space" : "Show Immersive Space")
+            Text(appModel.immersiveSpaceState == .open ? "Stop controller tracking" : "Start controller tracking")
         }
         .disabled(appModel.immersiveSpaceState == .inTransition)
         .animation(.none, value: 0)

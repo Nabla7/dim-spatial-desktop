@@ -7,18 +7,15 @@
 
 import SwiftUI
 import RealityKit
-import RealityKitContent
 
 struct ImmersiveView: View {
     @Environment(AppModel.self) var appModel
 
     var body: some View {
-        RealityView { content in
-            // Add the initial RealityKit content
-            if let immersiveContentEntity = try? await Entity(named: "Immersive", in: realityKitContentBundle) {
-                content.add(immersiveContentEntity)
-            }
-        }
+        // Keep the Desktop window visible while the native tracking space is open.
+        RealityView { _ in }
+            .task { appModel.tracker.start() }
+            .onDisappear { appModel.tracker.stop() }
     }
 }
 
