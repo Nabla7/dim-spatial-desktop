@@ -284,8 +284,11 @@ export class Controls extends EventTarget {
     }
     // Live tracking never waits in a promise and replays old poses after a lease/reconnect.
     if (target.live) {
+      // blocked describes the gateway's last rejected put. After a new lease grant it can
+      // remain set until the next put succeeds, so it must not prevent that fresh sample.
+      // Lease ownership is checked here and independently enforced by the gateway.
       const reason = !this.armed ? 'not_armed' : taking ? 'taking_lease' : this.lease.status !== 'held' ? 'lease_not_held'
-        : entry.publisher.state !== 'open' ? 'publisher_not_open' : entry.publisher.blocked ? 'publisher_blocked'
+        : entry.publisher.state !== 'open' ? 'publisher_not_open'
         : entry.publisher.channel?.readyState !== 'open' ? 'channel_not_open'
         : entry.publisher.channel.bufferedAmount > 16384 ? 'channel_backlog' : null;
       return reason ? skip(reason) : put();

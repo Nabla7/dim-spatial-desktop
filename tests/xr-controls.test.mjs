@@ -166,6 +166,25 @@ test('live poses are dropped while acquiring a lease, with no deferred send afte
   assert.deepEqual(sent, ['fresh pose']);
 });
 
+test('a recovered lease sends fresh input despite the publisher last reporting another owner', () => {
+  const sent = [], publisher = {state: 'open', blocked: '"poses" is leased by another client',
+    channel: {readyState: 'open', bufferedAmount: 0}, put: bytes => sent.push(bytes)};
+  const entry = {publisher};
+  const c = {armed: true, bus: {live: true}, lease: {status: 'takenOver'},
+    claim: () => null, entry: () => entry};
+  const target = {key: 'poses', live: true};
+  assert.equal(Controls.prototype.publish.call(c, target, 'lost-lease pose'), false);
+  assert.deepEqual(sent, []);
+  // The gateway updates publisher.blocked in response to a put, not a lease grant.
+  // A new grant permits fresh samples; the gateway still enforces the current owner.
+  c.lease.status = 'held';
+  assert.equal(Controls.prototype.publish.call(c, target, 'fresh pose'), true);
+  assert.deepEqual(sent, ['fresh pose']);
+  c.armed = false;
+  assert.equal(Controls.prototype.publish.call(c, target, 'disarmed pose'), false);
+  assert.deepEqual(sent, ['fresh pose']);
+});
+
 // A headset with hands and no controllers. A pinch shows as a transient pointer with a gamepad, as on a Vision Pro.
 const tracked = side => ({handedness: side, targetRayMode: 'tracked-pointer', hand: new Map([['wrist', {side}]])});
 const pinch = side => ({handedness: side, targetRayMode: 'transient-pointer', gripSpace: {side}, gamepad: {mapping: '', axes: [], buttons: [{value: 1, pressed: true}]}});
