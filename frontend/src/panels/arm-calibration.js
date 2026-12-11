@@ -30,10 +30,10 @@ export function openArmCalibration(app, sourcePanel = null) {
             {id: `cal:profile:${p.id}`, size: SIZE.sm, on: p.id === c.selected, tone: compatible ? 'primary' : 'muted',
               sub: compatible ? `Saved ${new Date(p.saved_at * 1000).toLocaleString()}` : p.schema_version !== 2 ? 'Recalibrate with shoulders' : 'Different tracked input profile'});
         }
-        const canCapture = app.controls.armed && app.xr.presenting && app.bus.live && c.inputsReady && !c.busy;
+        const canCapture = app.controls.armed && app.controls.xr.inputActive && app.bus.live && c.inputsReady && !c.busy;
         ui.button(row(46), draft ? 'RESTART CALIBRATION' : 'CALIBRATE / RECALIBRATE', () => c.begin(),
           {id: 'cal:begin', enabled: canCapture && !c.countdown, tone: 'primary', size: SIZE.sm});
-        if (!app.xr.presenting) text('Enter VR or MIXED to capture poses. Saved profiles can be reviewed here on desktop.');
+        if (!app.controls.xr.inputActive) text('Start native tracking or enter VR / MIXED to capture poses. Saved profiles can be reviewed here on desktop.');
         else if (!app.controls.armed) text('Arm the controls to capture. Calibration itself holds the robot still.');
         else if (!c.inputsReady) text('Waiting for both tracked hands or controllers.');
         if (draft) {

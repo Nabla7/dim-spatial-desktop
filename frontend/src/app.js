@@ -13,6 +13,7 @@ import {TextBridge} from './ui/textinput.js';
 import {Pointers} from './input/pointers.js';
 import {Hands} from './xr/hands.js';
 import {XRManager} from './xr/session.js';
+import {NativeInputProvider} from './xr/native-provider.js';
 import {Bus} from './data/bus.js';
 import {Diagnostics} from './data/diagnostics.js';
 import {Blueprint} from './data/blueprint.js';
@@ -69,6 +70,13 @@ export class App extends EventTarget {
     this.pointers = new Pointers({renderer, scene: this.scene, camera: this.camera, dock: this.dock, stage: this.stage, orbit: this.orbit, text: this.text});
     this.hands = new Hands(this.scene, this.theme);
     this.xr = new XRManager(this);
+    this.nativeInput = new NativeInputProvider();
+    this.nativeInput.addEventListener('change', () => this.controls?.emit());
+    this.nativeInput.addEventListener('frame', () => {
+      // Native acquisition has its own cadence, independent of window/camera rendering.
+      if (this.controls?.xr.inputKind === 'native')
+        this.controls.xr.frame(this.nativeInput.frame(), this.nativeInput.reference, performance.now());
+    });
 
     this.bus = new Bus();
     this.blueprint = new Blueprint(this.bus);
@@ -294,7 +302,9 @@ export class App extends EventTarget {
     else if (!this.sceneView.walk.on) this.orbit.update();   // a viewer inside a scene holds the camera
     this.stage.update(time / 1000, dt);
     this.pointers.update(dt, xrFrame, this.theme.three.primary);
-    this.controls.xr.frame(xrFrame, this.renderer.xr.getReferenceSpace(), now);
+    const native = this.controls.xr.inputKind === 'native';
+    this.controls.xr.frame(native ? this.nativeInput.frame() : xrFrame,
+      native ? this.nativeInput.reference : this.renderer.xr.getReferenceSpace(), now);
     this.controls.tick(now);
     this.replay.tick(now, dt);
     // A scene or a replayed episode has the table: the live layers wait until it is closed.

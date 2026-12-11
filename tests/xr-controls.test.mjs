@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {XRControls, controllerSample, handSample, headSample, xrBinding} from '../frontend/src/data/xr-controls.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
+import {NativeInputProvider} from '../frontend/src/xr/native-provider.js';
 
 const receiver = {id: 'operator-host:input', streams: [
   {name: 'webxr_pose', key: 'run/custom/poses', direction: 'in', type: 'geometry_msgs.PoseStamped'},
@@ -412,4 +413,83 @@ test('optional body tracking shares the controller session and clears on trackin
   assert.equal(snapshot().joints, null);
   assert.equal(s.xr.enabled, false);
   assert.equal(s.xr.bodyTracking.lastSampleAt, null);
+});
+
+function nativeSetup(t) {
+  const s = setup(t), target = new EventTarget(); let now = 1000;
+  s.c.app.xr.presenting = false; s.c.app.xr.session = null;
+  const provider = new NativeInputProvider({target, clock: () => now});
+  t.after(() => provider.dispose()); s.c.app.nativeInput = provider;
+  let sequence = 0;
+  const snapshot = () => ({version: 2, active: true, sessionID: 'native-session', sequence: ++sequence,
+    coordinateSpace: 'arkit-immersive', poseLocation: 'grip', capturedAtMs: 1700000000000 + now,
+    receivedAtMs: now, bridgeAgeMs: 1, head: {position: [0, 1.7, 0], quaternion: [0, 0, 0, 1], ageMs: 0},
+    controllers: ['left', 'right'].map((side, i) => ({id: side, side, controlsReady: true,
+      position: [i ? 0.3 : -0.3, 1.3, -0.4], quaternion: [0, 0, 0, 1], ageMs: 4,
+      axes: [0, 0, 0, 0], buttons: [0, 0, 0, 0, 0, 0, 0]}))});
+  const receive = sample => { const event = new Event('dimos-native-input'); event.detail = sample; target.dispatchEvent(event); };
+  s.xr.discover([{...receiver, streams: [...receiver.streams,
+    {name: 'webxr_head', key: 'run/head', direction: 'in', type: 'geometry_msgs.PoseStamped'}]}, selector]);
+  return {...s, provider, snapshot, receive,
+    advance(ms = 20) { now += ms; }, tick() { s.xr.frame(provider.frame(), provider.reference, now); }};
+}
+
+test('native bridge enables the same leased controller protocol without an immersive WebXR session', async t => {
+  const s = nativeSetup(t), sample = s.snapshot(); s.receive(sample);
+  s.tick(); await s.xr.start(); assert.deepEqual(s.sent, []); assert.deepEqual(s.calls, []);
+  await s.start(); s.tick();
+  assert.equal(s.c.app.xr.presenting, false); assert.equal(s.xr.enabled, true); assert.equal(s.xr.mode, 'webxr');
+  assert.deepEqual(s.calls, [{id: selector.id, name: 'select_teleop_source', kwargs: {source: 'webxr'}}]);
+  assert.equal(s.deadmen.length, 2);
+  const poses = s.sent.filter(m => m.type === 'geometry_msgs.PoseStamped');
+  assert.deepEqual(poses.map(m => m.value.header.frame_id), ['head', 'left', 'right']);
+  assert.equal(new Set(poses.map(m => JSON.stringify(m.value.header.stamp))).size, 1);
+  assert.deepEqual(poses[1].value.pose.position, {x: -0.3, y: 1.3, z: -0.4});
+  const count = s.sent.length; s.advance(); s.tick(); assert.equal(s.sent.length, count, 'a cached native frame must not refresh tracking');
+});
+
+test('native L3, R3, face buttons, grippers and sticks reach existing backend bindings after release', async t => {
+  const s = nativeSetup(t); s.receive(s.snapshot()); await s.start(); s.tick();
+  const source = s.provider.session.inputSources[0];
+  s.advance(); const sample = s.snapshot();
+  sample.controllers[0].buttons = [0.8, 1, 0, 1, 1, 1, 0];
+  sample.controllers[1].buttons = [0.6, 1, 0, 1, 1, 1, 0];
+  sample.controllers[0].axes = [0, 0, 0.25, -0.5];
+  s.receive(sample); s.tick();
+  assert.equal(s.provider.session.inputSources[0], source, 'input identity survives successive snapshots');
+  assert.deepEqual(s.joy('left').axes, [0.25, -0.5, 0.8, 1]);
+  assert.deepEqual(s.joy('left').buttons, [1, 1, 0, 1, 1, 1, 0]);
+  assert.deepEqual(s.joy('right').buttons, [1, 1, 0, 1, 1, 1, 0]);
+});
+
+for (const loss of ['head', 'left', 'layout', 'stale', 'delivery', 'stop', 'session']) test(`native ${loss} loss stops both controllers and never automatically resumes`, async t => {
+  const s = nativeSetup(t); s.receive(s.snapshot()); await s.start(); s.tick();
+  s.advance(); const sample = s.snapshot();
+  if (loss === 'head') sample.head = null;
+  if (loss === 'left') sample.controllers[0].position = [];
+  if (loss === 'layout') sample.controllers[0].controlsReady = false;
+  if (loss === 'stale') sample.controllers[1].ageMs = 200;
+  if (loss === 'delivery') sample.bridgeAgeMs = 200;
+  if (loss === 'stop') sample.active = false;
+  if (loss === 'session') sample.sessionID = 'new-session';
+  s.receive(sample); s.tick(); assert.equal(s.xr.enabled, false);
+  for (const side of ['left', 'right']) assert.deepEqual(s.joy(side).axes, [0, 0, 0, 0]);
+  s.advance(); s.receive(s.snapshot()); s.tick(); assert.equal(s.xr.enabled, false);
+});
+
+test('native bridge freeze, replay and delayed frames cannot keep tracking alive', async t => {
+  const s = nativeSetup(t), sample = s.snapshot(); s.receive(sample); await s.start(); s.tick();
+  s.advance(100); s.receive({...sample, receivedAtMs: 1100}); s.tick();
+  s.advance(60); s.tick(); assert.equal(s.xr.enabled, false);
+  s.receive({...s.snapshot(), receivedAtMs: 1000}); await s.xr.start(); assert.equal(s.xr.enabled, false);
+});
+
+test('native input starts with a release gate and rejects the old accessory-origin diagnostic format', async t => {
+  const s = nativeSetup(t); const old = s.snapshot(); old.version = 1;
+  s.receive(old); await s.start(); assert.equal(s.xr.enabled, false);
+  const sample = s.snapshot(); sample.controllers[0].buttons[1] = 1;
+  s.receive(sample); await s.start(); s.tick(); assert.equal(s.joy('left').axes[3], 0);
+  s.advance(); s.receive(s.snapshot()); s.tick();
+  s.advance(); const held = s.snapshot(); held.controllers[0].buttons[1] = 1;
+  s.receive(held); s.tick(); assert.equal(s.joy('left').axes[3], 1);
 });

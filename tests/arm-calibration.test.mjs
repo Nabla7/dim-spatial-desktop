@@ -14,6 +14,7 @@ function setup(t) {
   const controls = {armed: true, bus: {live: true}, lease: {status: 'held'}, app: {xr: {presenting: true, session: controllerSession}},
     emit() {}, claim: async () => {}};
   const xr = {controls, binding: {pose: {key: 'poses'}, joy: {key: 'buttons'}}, enabled: false, calibrating: false,
+    get inputActive() { return controls.app.xr.presenting; }, get inputSession() { return controls.app.xr.session; },
     stop() { this.enabled = this.calibrating = false; }, async start({calibrating} = {}) { this.enabled = true; this.calibrating = !!calibrating; }};
   const c = new ArmCalibrationUI(xr); c.discover(provider);
   return {c, xr, controls, calls, status};

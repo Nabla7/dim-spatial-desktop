@@ -89,6 +89,7 @@ frontend/src/app.js         App: renderer, stage, dock, pointers, bus, blueprint
   input/pointers.js         mouse, controllers, hands -> panel events, picks, world grabs, drive sticks
   input/gamepads.js         a gamepad the browser has, in tracked hands: its sticks, trigger and shoulder button (tested)
   xr/session.js, hands.js   entering and leaving sessions; hand joints
+  xr/native-provider.js     native input acquisition adapter (docs/NATIVE_INPUT.md); not an immersive renderer
   scene/stage.js            the table: robot frame -> scene, scale, clip planes, lid
   scene/layers.js           topics -> layers; tf feed; framing; follow; watchdog
   scene/layer.js            Layer base: visibility drives subscriptions; place() by tf

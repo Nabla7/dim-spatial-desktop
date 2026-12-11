@@ -25,9 +25,9 @@ export class ArmCalibrationUI {
     this.name = 'Default'; this.selected = ''; this.session = ''; this.countdown = null; this.generation = 0;
   }
   get available() { return !!this.provider; }
-  get identity() { return inputIdentity(this.xr.controls.app.xr.session); }
+  get identity() { return inputIdentity(this.xr.inputSession); }
   get inputsReady() {
-    const kind = this.identity.input_kind, sources = [...(this.xr.controls.app.xr.session?.inputSources || [])];
+    const kind = this.identity.input_kind, sources = [...(this.xr.inputSession?.inputSources || [])];
     return ['left', 'right'].every(side => sources.some(input => input.handedness === side &&
       (kind === 'hands' ? !!input.hand : !input.hand && input.targetRayMode === 'tracked-pointer' && !!input.gamepad)));
   }
@@ -75,7 +75,7 @@ export class ArmCalibrationUI {
   }
   async begin() {
     const c = this.xr.controls;
-    if (!c.armed || !c.app.xr.presenting || !c.bus.live) return;
+    if (!c.armed || !this.xr.inputActive || !c.bus.live) return;
     return this.action(async () => {
       if (!this.inputsReady) throw new Error('Waiting for both tracked hands or controllers.');
       const b = this.xr.binding;
@@ -103,7 +103,7 @@ export class ArmCalibrationUI {
   frame(now) {
     if (!this.countdown) return;
     const c = this.xr.controls;
-    if (!this.capturing || !c.armed || !c.app.xr.presenting || !c.bus.live || c.lease.status !== 'held') { this.countdown = null; return; }
+    if (!this.capturing || !c.armed || !this.xr.inputActive || !c.bus.live || c.lease.status !== 'held') { this.countdown = null; return; }
     if (now < this.countdown.until) { c.emit(); return; }
     const {stage, session} = this.countdown; this.countdown = null;
     void this.action(() => this.call('capture_arm_calibration', {stage, session}));
