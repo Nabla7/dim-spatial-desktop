@@ -75,3 +75,19 @@ test('a backend refusal stays visible and is not reported as successful', async 
   assert.equal(tasks.tasks[0].actionError, 'feedback stale');
   assert.equal(tasks.tasks[0].busy, false);
 });
+
+test('finite task modes come from metadata and require an explicit armed selection', async t => {
+  const {tasks, controls, calls} = setup(t);
+  await tasks.refresh();
+  const task = tasks.tasks[0];
+  task.commands.set_mode = {parameters: [{name: 'mode', required: true, choices: ['hold', 'walk', 'three_point']}]};
+  assert.deepEqual(tasks.modeChoices(task), ['hold', 'walk', 'three_point']);
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'walk'}), false);
+  assert.ok(calls.every(call => call.args.method !== 'set_mode'));
+  controls.armed = true;
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'walk'}), true);
+  assert.deepEqual(calls.find(call => call.args.method === 'set_mode').args,
+    {task_name: 'balance', method: 'set_mode', kwargs: {mode: 'walk'}});
+  task.commands.set_mode.parameters.push({name: 'required_context', required: true});
+  assert.deepEqual(tasks.modeChoices(task), []);
+});

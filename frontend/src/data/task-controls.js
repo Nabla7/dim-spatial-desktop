@@ -59,6 +59,13 @@ export class TaskControls {
       && (!task.commands.status || (task.value && performance.now() - task.updatedAt < 5000));
   }
 
+  modeChoices(task) {
+    const parameters = task.commands.set_mode?.parameters || [];
+    const mode = parameters.find(parameter => parameter.name === 'mode');
+    if (parameters.some(parameter => parameter.name !== 'mode' && parameter.required)) return [];
+    return Array.isArray(mode?.choices) ? mode.choices.filter(value => typeof value === 'string') : [];
+  }
+
   async invoke(task, method, kwargs = {}) {
     if (!this.canInvoke(task, method)) return false;
     const generation = this.generation;

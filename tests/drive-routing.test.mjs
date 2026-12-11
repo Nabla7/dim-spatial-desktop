@@ -103,3 +103,21 @@ test('a lease granted after leaving the page is released, not held by the hidden
   assert.equal(releases, 1); assert.equal(controls.lease.status, 'off');
   assert.equal(controls.lease.handle, null);
 });
+
+test('W publishes forward velocity through a shared drive inlet and release sends zero', t => {
+  const source = [module('Coordinator', [stream('velocity', 'in')]),
+    module('HeadsetAdapter', [stream('velocity', 'out')])];
+  const {controls, app, sent} = setup(t, source);
+  app.text = {active: false};
+  const key = {code: 'KeyW', preventDefault() {}};
+  controls.key(key, true); controls.tick(1000);
+  assert.deepEqual(sent, []);
+  controls.arm(true); controls.tick(2000);
+  assert.deepEqual(sent, []);
+  controls.key(key, true); controls.tick(3000);
+  assert.deepEqual(sent.at(-1), {key: 'velocity', value: {
+    linear: {x: 0.3, y: 0, z: 0}, angular: {x: 0, y: 0, z: 0},
+  }});
+  controls.key(key, false); controls.tick(4000);
+  assert.equal(sent.at(-1).value.linear.x, 0);
+});

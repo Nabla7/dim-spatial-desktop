@@ -192,3 +192,7 @@ The scene programs too, with a Python that has OpenUSD and MuJoCo's USD importer
 what a launch is told). Everything else is verified in the page against a running blueprint
 (`window.spatial` is the app) and with `?emulate` for XR paths. A new file must be `git add`ed before `nix build .#dimosApp` sees it.
 Vendored code lives in `frontend/vendor/` (three.js 0.180, IWER 2.8 for emulation only); do not edit it.
+
+## Control integration acceptance
+
+A policy or hardware integration is not complete because it starts, balances, or passes direct task calls. Preserve the existing operator workflow: Desktop Arm/Activate then W/pad drive, release and input expiry, WebXR enable and controller mode changes, grippers, recording bindings, and the shared emergency stop. Test at the user input boundary and assert the resulting actuator/reference behavior; internal packet injection does not establish a working browser or headset. Keep mode choices and rejection reasons visible through the existing generic controls. Add deterministic regressions for the discovered failure and every supported policy choice affected by shared wiring. Never leave a handoff session estopped or fallen by test cleanup: end diagnostic publishers, restart when needed, and check its actual final state. Report untested paths explicitly; do not substitute another long balance soak for interaction validation.

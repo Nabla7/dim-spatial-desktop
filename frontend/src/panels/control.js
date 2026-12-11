@@ -45,6 +45,8 @@ export function openControl(app) {
       else if (value) {
         const status = value.control_state || value.state || (value.armed === true ? 'armed' : value.armed === false ? 'unarmed' : 'ready');
         note(`${status}${value.dry_run === undefined ? '' : value.dry_run ? ' · dry run' : ' · live output'}${task.busy ? ' · command pending' : ''}`, fault ? 'danger' : 'info');
+        if (value.reference_mode) note(`Mode: ${words(value.reference_mode)}${value.tracking_paused ? ' · tracking paused' : ''}`, 'info');
+        if (value.reason && value.reason !== fault) note(value.reason, 'warn');
         if (fault) note(`${fault}. Restart the stack before activating.`, 'danger');
         const ages = ['feedback_age_ms', 'imu_age_ms'].filter(key => Number.isFinite(value[key]));
         if (ages.length) note(ages.map(key => `${words(key.replace('_age_ms', ''))} ${value[key].toFixed(0)} ms`).join(' · '));
@@ -63,6 +65,17 @@ export function openControl(app) {
         ui.toggle(new Rect(inner.x, y, inner.w, 38), 'Dry run', value.dry_run,
           enabled => tasks.invoke(task, 'set_dry_run', {enabled}),
           {id: `task:${task.key}:dry-run`, enabled: tasks.canInvoke(task, 'set_dry_run')}); y += 46;
+      }
+      const modes = tasks.modeChoices(task);
+      for (let index = 0; index < modes.length; index += 2) {
+        for (const [column, mode] of modes.slice(index, index + 2).entries()) {
+          const width = (inner.w - 8) / 2;
+          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(mode),
+            () => tasks.invoke(task, 'set_mode', {mode}),
+            {id: `task:${task.key}:mode:${mode}`, on: value?.reference_mode === mode,
+              enabled: tasks.canInvoke(task, 'set_mode'), size: SIZE.sm});
+        }
+        y += 48;
       }
       if (!actions.length) note('This task declares no activation controls. Its commands remain in the module RPC panel.');
       if (!controls.armed && !controls.estopLatched) note('Arm the controls above to enable task buttons.');
