@@ -47,6 +47,34 @@ test('native scene reports unsupported shaders and never substitutes their undef
   const packet = bridge.packet('host'); assert.equal(packet.nodes.length, 0); assert.equal(packet.diagnostics.unsupported, 1);
 });
 
+test('native panel image corners align with the existing canvas pointer hit regions', () => {
+  const {scene, bridge} = setup();
+  const texture = new THREE.CanvasTexture({width: 200, height: 100});
+  bridge.packet('host');
+  bridge.textures.set(texture.uuid, {version: texture.version, at: 0, sent: true});
+  const plane = new THREE.PlaneGeometry(2, 1);
+  scene.add(new THREE.Mesh(plane, new THREE.MeshBasicMaterial({map: texture})));
+  const data = Buffer.from(bridge.packet('host').geometries[0].uv, 'base64');
+  const pixelCorners = [];
+  for (let i = 0; i < plane.attributes.uv.count; i++) {
+    const u = data.readFloatLE(i * 8), v = data.readFloatLE(i * 8 + 4);
+    pixelCorners.push([u * 200, (1 - v) * 100]);
+  }
+  assert.deepEqual(pixelCorners, [[0, 0], [200, 0], [0, 100], [200, 100]],
+    'top-row labels must appear on the top-row hit regions, without vertical or horizontal reflection');
+});
+
+test('native data-texture rows retain their explicit non-flipped Three orientation', () => {
+  const {scene, bridge} = setup();
+  const texture = new THREE.DataTexture(new Uint8Array(16), 2, 2);
+  bridge.packet('host');
+  bridge.textures.set(texture.uuid, {version: texture.version, at: 0, sent: true});
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({map: texture})));
+  const data = Buffer.from(bridge.packet('host').geometries[0].uv, 'base64');
+  assert.equal(data.readFloatLE(4), 0, 'the top vertex samples the opposite image row for raw data textures');
+  assert.equal(data.readFloatLE(20), 1);
+});
+
 test('native canvas encoding is asynchronous and retains the last delivered texture', async t => {
   const savedDocument = globalThis.document, callbacks = [], jobs = [];
   globalThis.document = {createElement: () => ({width: 0, height: 0,

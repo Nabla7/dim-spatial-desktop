@@ -167,7 +167,11 @@ export class NativeScene {
             if (geometry.attributes.normal) normals = attribute(geometry.attributes.normal, 3);
             if (geometry.attributes.uv) {
               uv = attribute(geometry.attributes.uv, 2);
-              if (map && map.flipY !== false) for (let i = 1; i < uv.length; i += 2) uv[i] = 1 - uv[i];
+              // RealityKit's CGImage texture import already matches ordinary Three
+              // images/canvases. Flipping those UVs again inverts the visible panel
+              // relative to its unchanged pointer hit regions. Only textures that
+              // disable Three's image flip (e.g. data textures) need compensation.
+              if (map?.flipY === false) for (let i = 1; i < uv.length; i += 2) uv[i] = 1 - uv[i];
             }
           } else if (object.isPoints) {
             // Transfer each point once; expansion into native triangles belongs on
