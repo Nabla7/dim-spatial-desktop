@@ -80,7 +80,7 @@ export class XRManager extends EventTarget {
     }
   }
 
-  exit() { this.session?.end().catch(() => {}); }
+  exit() { if (this.native) this.app.nativeInput.requestTracking(false); else this.session?.end().catch(() => {}); }
 
   // The viewer's head, flattened to a position and a heading, once per session start or recentre.
   place(frame) {

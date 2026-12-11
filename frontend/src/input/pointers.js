@@ -423,9 +423,9 @@ export class Pointers {
     return {group, line, dot};
   }
 
-  update(dt, frame, tint) {
+  update(dt, frame, tint, nativePresentation = false) {
     const locked = this.syncSceneLock();
-    if (!frame || !this.renderer.xr.isPresenting) {
+    if (!frame || (!this.renderer.xr.isPresenting && !nativePresentation)) {
       if (this.mouse.panelGrab) this.movePanelGrab(this.mouse, dt);
       // A gamepad is used in a headset, where a hand points. It is seen, and said, on a screen too.
       this.notePads(this.gamepads());

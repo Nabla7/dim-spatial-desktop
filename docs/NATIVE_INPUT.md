@@ -3,7 +3,9 @@
 The visionOS prototype supplies head and both controller **grip** poses to the existing
 `XRControls` protocol. It does not install a synthetic WebXR runtime or change Three.js's
 renderer. Native input can enable the Headset controls while the page remains windowed.
-Native immersive rendering is not implemented.
+The current native prototype also displays the existing scene in RealityKit through
+`xr/native-scene.js`. This is a presentation adapter, not WebXR compositor emulation.
+Physical immersive acceptance is pending; the headset was locked and subsequently disconnected before physical validation.
 
 The temporary Xcode project is `/Users/pimvandenbosch/Desktop/dimos-vr`, branch
 `feat/visionos-input-probe`; it has no remote. Its intended integration location is
@@ -48,9 +50,10 @@ Native acquisition targets 60 Hz with one JavaScript call in flight; the diagnos
 cards update at 10 Hz. Events drive the existing XRControls entry independently of the
 window's render cadence. The render loop also checks expiry. No RPC, lease, or command
 publication occurs until the operator explicitly arms and enables. Stable input identities
-preserve release gates. Duplicate native frames never refresh backend tracking. Missing
-head/grip/layout, stale samples (>150 ms), source resets, hidden windows and disconnects
-stop input and require explicit re-enable; backend expiry remains in effect as well.
+preserve release gates. Duplicate native frames never refresh backend tracking. Missing/stale individual poses produce null poses and neutral affected hands while
+retaining the enabled session. Layout loss, stale delivery (>150 ms), source resets,
+hidden windows and disconnects stop input and require explicit re-enable; backend expiry
+remains in effect as well.
 
 Diagnostics expose readiness, reason, age, sequence and input source under teleop.
 There is no native full-body/foot tracking capability in this adapter.
@@ -70,3 +73,45 @@ The native host now sends status before any poses exist, so permission/startup e
 reach the same controls. Head detection is separate from controller connection; a valid
 head with no controllers is explicitly reported and cannot enable bimanual teleop. Native
 host presence replaces the browser-only headset-not-found notice in the command bar.
+
+## Native scene presentation (prototype, December 11)
+
+`NativeScene` switches the existing dock to its room layout and exports the same Three
+scene as versioned geometry, transforms, materials and changed textures. RealityKit
+renders those objects stereoscopically in the native mixed ImmersiveSpace. Canvas panels
+and camera surfaces remain their existing textures; no screenshot of the whole window
+is used. Native `.aim` poses feed the existing Pointers hit tests and select/squeeze
+handlers. Grip poses remain the teleop inputs. Startup/tracking recovery requires a
+button release before UI presses; lost rays cancel presses without clicking.
+
+The host polls with one scene request in flight, separately from the native input loop.
+Static resources are cached and initial geometry is budgeted over successive packets;
+points are sent as positions (maximum 12,000 per cloud, evenly sampled) at most 10 Hz.
+Textures update at most 12.5 Hz, capped at 1536 pixels on the longest side. Diagnostics
+include exported objects, loading resources, unsupported materials and limits. These
+are prototype budgets, not measured headset throughput guarantees.
+
+Supported: triangle geometry/groups, instanced transforms, solid/hologram base surfaces,
+canvas panels, image/video/DataTextures, triangle equivalents of lines and points.
+Not yet equivalent: shader scanlines/rims, arbitrary vertex displacement (including
+RGB-D reprojection), mesh/table clipping, per-vertex/instance colours and advanced PBR
+materials. Unsupported shaders are counted rather than drawn as incorrect undeformed
+surfaces. This is not a finished replacement for the WebXR renderer.
+
+The previous adapter incorrectly ended the whole input session on any missing/stale
+hand pose (`no_frame`); the physical trace showed 479 samples followed by this stop even
+though tracking recovered. Individual pose loss now matches XRControls' WebXR behavior:
+null pose, neutral affected hand, release gate on recovery, existing session preserved.
+Real bridge expiry, stop, origin/session change, visibility or lease loss still stops
+teleop. The native producer now samples `latestAnchors` (recent inertial data) instead of
+using the slower `anchorUpdates` stream as its production pose source. No watchdog was
+extended. The resulting latency still requires measurement on the unlocked headset.
+
+Checkpoint validation: 177 Node tests pass, Deno and Desktop app contract checks pass,
+and the visionOS device build succeeds. A real Chromium page with native input events
+opened the existing Control canvas via a controller aim ray and trigger. Five scene
+exports completed without page errors or session interruption (0.4–14 ms JS export in
+that sample); these are desktop measurements, not headset frame-rate or actuator tests.
+Physical controller actions, image orientation, immersive placement and sustained native
+latency remain unverified. The Vision Pro became unavailable to CoreDevice after reporting
+that a passcode was required. The newest native build still needs installation/launch.

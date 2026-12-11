@@ -104,7 +104,7 @@ export class XRControls {
   }
   get available() { return !!this.binding; }
   get inputActive() { return !!(this.controls.app.nativeInput?.active || this.controls.app.xr.presenting); }
-  get inputSession() { return this.controls.app.nativeInput?.active ? this.controls.app.nativeInput.session : this.controls.app.xr.session; }
+  get inputSession() { return this.controls.app.nativeInput?.connected ? this.controls.app.nativeInput.session : this.controls.app.xr.session; }
 
   discover(modules) {
     const binding = xrBinding(modules);

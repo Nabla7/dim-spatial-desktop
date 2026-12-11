@@ -462,7 +462,7 @@ test('native L3, R3, face buttons, grippers and sticks reach existing backend bi
   assert.deepEqual(s.joy('right').buttons, [1, 1, 0, 1, 1, 1, 0]);
 });
 
-for (const loss of ['head', 'left', 'layout', 'stale', 'delivery', 'stop', 'session']) test(`native ${loss} loss stops both controllers and never automatically resumes`, async t => {
+for (const loss of ['layout', 'delivery', 'stop', 'session']) test(`native ${loss} loss stops both controllers and never automatically resumes`, async t => {
   const s = nativeSetup(t); s.receive(s.snapshot()); await s.start(); s.tick();
   s.advance(); const sample = s.snapshot();
   if (loss === 'head') sample.head = null;
@@ -475,6 +475,26 @@ for (const loss of ['head', 'left', 'layout', 'stale', 'delivery', 'stop', 'sess
   s.receive(sample); s.tick(); assert.equal(s.xr.enabled, false);
   for (const side of ['left', 'right']) assert.deepEqual(s.joy(side).axes, [0, 0, 0, 0]);
   s.advance(); s.receive(s.snapshot()); s.tick(); assert.equal(s.xr.enabled, false);
+});
+
+for (const loss of ['head', 'left', 'stale']) test(`native ${loss} pose loss holds affected input without silently disabling teleop`, async t => {
+  const s = nativeSetup(t); s.receive(s.snapshot()); await s.start(); s.tick();
+  s.advance(); const sample = s.snapshot();
+  if (loss === 'head') sample.head = null;
+  if (loss === 'left') sample.controllers[0].position = [];
+  if (loss === 'stale') sample.controllers[0].ageMs = 200;
+  const sent = s.sent.length;
+  s.receive(sample); s.tick(); assert.equal(s.xr.enabled, true);
+  assert.equal(s.provider.active, false, 'new enable requires complete fresh tracking');
+  const added = s.sent.slice(sent);
+  assert.equal(added.filter(m => m.type === 'geometry_msgs.PoseStamped' && m.value.header.frame_id === (loss === 'head' ? 'head' : 'left')).length, 0);
+  if (loss !== 'head') assert.deepEqual(s.joy('left').axes, [0, 0, 0, 0]);
+  s.advance(); const recovered = s.snapshot(); recovered.controllers[0].buttons[1] = 1;
+  s.receive(recovered); s.tick(); assert.equal(s.xr.enabled, true);
+  if (loss !== 'head') assert.equal(s.joy('left').axes[3], 0, 'grip must be released after loss before resuming intent');
+  s.advance(); s.receive(s.snapshot()); s.tick();
+  s.advance(); const pressed = s.snapshot(); pressed.controllers[0].buttons[3] = 1;
+  s.receive(pressed); s.tick(); assert.equal(s.joy('left').buttons[3], 1, 'L3 works after recovery without another Enable press');
 });
 
 test('native bridge freeze, replay and delayed frames cannot keep tracking alive', async t => {

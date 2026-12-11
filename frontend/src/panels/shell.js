@@ -82,7 +82,7 @@ export function openShell(app) {
         ui.region(cell, {id: `bar:${id}`, onClick: open});
       });
       // The headset corner: enter, leave, or the reason there is nothing to enter.
-      if (app.nativeInput?.available) {
+      if (app.nativeInput?.available && !xr.presenting) {
         const native = app.nativeInput;
         ui.button(right, native.active ? 'HEADSET CONTROLS' : native.headTracked ? 'CONNECT CONTROLLERS' : 'CONNECT HEADSET', () => {
           if (!native.active) native.requestTracking();

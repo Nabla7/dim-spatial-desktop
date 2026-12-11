@@ -152,7 +152,7 @@ export class Diagnostics extends EventTarget {
         armed: controls.armed, enabled: xr.enabled, busy: xr.busy, startupStage: xr.startupStage, mode: xr.mode, error: xr.error,
         trace: xr.trace ?? null, lastStop: xr.lastStop ?? null,
         bodyTracking: xr.bodyTracking ?? null,
-        nativeInput: app.nativeInput?.diagnostics ?? null, inputKind: xr.inputKind ?? null,
+        nativeScene: app.nativeScene?.diagnostics ?? null, nativeInput: app.nativeInput?.diagnostics ?? null, inputKind: xr.inputKind ?? null,
         enabledFeatures: [...(app.xr.session?.enabledFeatures ?? [])],
         requestedFeatures: app.xr.requestedFeatures ?? [],
         sessionMode: app.xr.mode ?? null,
