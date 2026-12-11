@@ -140,3 +140,10 @@ The raw GameController.controllers() inventory is empty, as is the spatial-contr
 Physical controller acquisition/button mapping and actuator response remain pending; do
 not call them verified. The user was asked whether both Sense controllers show Connected
 in Vision Pro Bluetooth. The sim remained in live control/walk with no fault at this check.
+
+Update 19:35: both real PSVR2 Sense controllers subsequently connected. The device report
+lists both Spatial Controller devices, valid head plus two named grips, and frontend
+active=true (63.6 ms maximum sample age). Physical acquisition and required button-layout
+availability are now verified. Individual grip tracking can subsequently be lost; the
+frontend now exposes per-hand tracking state/readiness. Robot motion/calibration remains
+an operator acceptance check, not implied by valid acquisition.
