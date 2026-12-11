@@ -53,7 +53,7 @@ struct ContentView: View {
                     }
                 }.frame(width: 320)
                 if let desktopURL {
-                    WebViewHost(url: desktopURL, tracker: appModel.tracker,
+                    WebViewHost(url: desktopURL, tracker: appModel.tracker, spatialScene: appModel.spatialScene,
                                 requestTracking: { appModel.requestTracking($0) },
                                 reportPage: { pageStatus = $0 }) { navigationError = $0 }
                         .id(desktopLoadID)
@@ -63,6 +63,7 @@ struct ContentView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { Text(appModel.spatialScene.status).font(.caption).padding(6) }
         .padding(20)
         .onAppear {
             if desktopURL == nil && !desktopAddress.isEmpty { loadDesktop() }

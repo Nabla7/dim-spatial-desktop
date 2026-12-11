@@ -12,13 +12,14 @@ struct ImmersiveView: View {
     @Environment(AppModel.self) var appModel
 
     var body: some View {
-        // Keep the Desktop window visible while the native tracking space is open.
+        // Render the existing application scene as native stereo geometry.
         RealityView { content in
             let origin = Entity()
             content.add(origin)
+            origin.addChild(appModel.spatialScene.root)
             appModel.tracker.start(origin: origin)
         }
-            .onDisappear { appModel.tracker.stop() }
+            .onDisappear { appModel.tracker.stop(); appModel.spatialScene.reset() }
     }
 }
 

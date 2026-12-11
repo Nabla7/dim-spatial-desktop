@@ -1,22 +1,24 @@
 import SwiftUI
 import WebKit
 import Security
+import RealityKit
 
 /// Embeds Desktop and supplies native input to its existing control adapter.
 struct WebViewHost: UIViewRepresentable {
     let url: URL
     let tracker: AccessoryTracker
+    let spatialScene: SpatialScene
     let requestTracking: (Bool) -> Void
     let reportPage: (String) -> Void
     let reportError: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(tracker: tracker, requestTracking: requestTracking, reportPage: reportPage, reportError: reportError) }
+    func makeCoordinator() -> Coordinator { Coordinator(tracker: tracker, spatialScene: spatialScene, requestTracking: requestTracking, reportPage: reportPage, reportError: reportError) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // Capability announcement only. It grants no command rights and contains no poses.
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.dimosNativeHost = 2;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            source: "window.dimosNativeHost = 2; window.dimosNativeSceneHost = 1;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
         configuration.userContentController.add(context.coordinator, name: "dimosNativeTracking")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -25,6 +27,7 @@ struct WebViewHost: UIViewRepresentable {
         tracker.onSnapshot = { [weak coordinator = context.coordinator] snapshot in
             coordinator?.send(snapshot)
         }
+        context.coordinator.startSceneUpdates()
         return webView
     }
 
@@ -39,6 +42,9 @@ struct WebViewHost: UIViewRepresentable {
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "dimosNativeTracking")
         coordinator.webView = nil
+        coordinator.sceneTask?.cancel()
+        coordinator.sceneTask = nil
+        coordinator.spatialScene.reset()
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -47,15 +53,53 @@ struct WebViewHost: UIViewRepresentable {
         var inFlight = false
         var tlsFailure: String?
         weak var tracker: AccessoryTracker?
+        let spatialScene: SpatialScene
+        var sceneTask: Task<Void, Never>?
         let requestTracking: (Bool) -> Void
         var bridgeReport: [String: Any] = [:]
         var lastBridgeReport: TimeInterval = 0
         let reportPage: (String) -> Void
         let reportError: (String) -> Void
-        init(tracker: AccessoryTracker, requestTracking: @escaping (Bool) -> Void,
+        init(tracker: AccessoryTracker, spatialScene: SpatialScene, requestTracking: @escaping (Bool) -> Void,
              reportPage: @escaping (String) -> Void, reportError: @escaping (String) -> Void) {
             self.tracker = tracker; self.requestTracking = requestTracking
+            self.spatialScene = spatialScene
             self.reportPage = reportPage; self.reportError = reportError
+        }
+
+        func startSceneUpdates() {
+            sceneTask?.cancel()
+            sceneTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    if let self, self.spatialScene.root.scene != nil,
+                       let webView = self.webView, let actual = webView.url, let expected = self.loadedURL,
+                       let origin = DesktopOrigin(expected), DesktopOrigin(actual) == origin {
+                        do {
+                            let packet = try await webView.callAsyncJavaScript("""
+                                function read(target) {
+                                    try {
+                                        if (target.location.origin !== location.origin) return null;
+                                        if (target.location.pathname.startsWith('/apps/dim-spatial-desktop/') && target.spatial?.nativeScene)
+                                            return target.spatial.nativeScene.packet(epoch);
+                                        for (let i = 0; i < target.frames.length; i++) { const packet = read(target.frames[i]); if (packet) return packet; }
+                                    } catch (error) { return {error: error.message}; }
+                                    return null;
+                                }
+                                return read(window);
+                                """, arguments: ["epoch": self.spatialScene.epoch], in: nil, contentWorld: .page)
+                            if let error = (packet as? [String: Any])?["error"] as? String { self.spatialScene.status = "Scene export: \(error)" }
+                            else if let packet { try await self.spatialScene.apply(packet) }
+                            self.bridgeReport["scene"] = self.spatialScene.status
+                        } catch {
+                            self.spatialScene.reset()
+                            self.spatialScene.status = "Scene rendering: \(error.localizedDescription)"
+                        }
+                    }
+                    // This is a separate, bounded presentation loop. There is only one
+                    // scene request in flight; it never queues controller samples.
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

@@ -12,6 +12,7 @@ import SwiftUI
 @Observable
 class AppModel {
     let tracker = AccessoryTracker()
+    let spatialScene = SpatialScene()
     let immersiveSpaceID = "ImmersiveSpace"
     enum ImmersiveSpaceState {
         case closed

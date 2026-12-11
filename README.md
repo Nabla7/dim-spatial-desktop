@@ -5,11 +5,13 @@ PSVR2 Sense controller inputs to Spatial Desktop's existing teleoperation path. 
 still a temporary prototype, intended for `dim-spatial-desktop/native/visionos`. There
 is no remote, no released native package and no alternate robot command publisher.
 
-**Immersive Spatial Desktop rendering is not implemented.** The app opens a mixed native
-tracking space while showing the existing Desktop in WKWebView. On the physical headset,
-secure HTTPS and the XR API are present, but both immersive WebXR session modes report
-unsupported. IWER cannot give a WKWebView access to the headset compositor. Do not equate
-native input acquisition with an immersive Three.js renderer.
+**Native immersive scene rendering is now implemented as a prototype, with physical
+acceptance pending.** `SpatialScene.swift` renders the existing Spatial Desktop scene as
+RealityKit meshes and textured panels in the native mixed ImmersiveSpace. JavaScript
+retains scene/layout state, hit testing, controls and gateway connections. The installed
+WebView still cannot render immersive WebXR; this uses RealityKit's stereo compositor.
+The device reports `passcodeRequired=true`, so installation/build success is not a claim
+that the new immersive view or teleop has been verified on the headset.
 
 ## Next headset run
 
@@ -17,7 +19,7 @@ native input acquisition with an immersive Three.js renderer.
    and paired in headset Bluetooth settings.
 2. Native tracking starts when the app opens. Allow tracking and check that both cards have
    changing positions. WorldTrackingProvider supplies the head; AccessoryTrackingProvider
-   supplies the named controller grips.
+   supplies the named controller grips and aim rays from `latestAnchors`.
 3. Open `https://Pims-MacBook-Pro-3.local:5443/apps/dim-spatial-desktop/` on the current
    Mac network. Use Spatial Desktop's **Control → Arm**, activate the policy if inactive,
    then **Headset → Enable**. Release grips, triggers and stick clicks once.
@@ -25,8 +27,9 @@ native input acquisition with an immersive Three.js renderer.
    integration: L3 enters/calibrates three-point tracking, R3 selects walking, sticks drive,
    grip/trigger control grippers, right primary face button records, and all four face
    buttons request the shared emergency stop. Native PSVR2 does not provide foot tracking.
-5. Losing tracking stops input; after tracking returns, explicitly enable again and
-   recalibrate with the backend's control. The desktop's red E-STOP remains available.
+5. Losing an individual pose neutralizes that hand and preserves the enabled session;
+   release grips before resuming. Bridge loss, session reset, stop or background still
+   disables teleop and requires explicit Enable again. The desktop's red E-STOP remains available.
 
 The browser path is unchanged. Safari is not a substitute for native PSVR2 acquisition.
 
@@ -147,3 +150,23 @@ active=true (63.6 ms maximum sample age). Physical acquisition and required butt
 availability are now verified. Individual grip tracking can subsequently be lost; the
 frontend now exposes per-hand tracking state/readiness. Robot motion/calibration remains
 an operator acceptance check, not implied by valid acquisition.
+
+## December 11 native scene adapter checkpoint
+
+`SpatialScene.swift` is a presentation sink, with no robot topics, bindings or RPCs. The
+separate bounded WKWebView scene request loop applies geometry/resources and snapshots;
+RealityKit owns stereo projection. Native controller aim rays are supplied independently
+of grips, and existing JavaScript Pointers handles panel interaction. Changes to sim,
+DimOS core, robot control workers and policy freshness limits: none.
+
+Limits and acceptance are documented in the frontend `docs/NATIVE_INPUT.md`. In particular,
+custom shader effects, full clipping and RGB-D GPU reprojection are not equivalent yet.
+Point clouds and texture resolution are bounded for this prototype. The 19:39 device
+report verified old-version head/grip acquisition; it does not verify this new renderer
+or the new sampling latency. The headset first reported a required passcode and then became unavailable to CoreDevice. The latest build (including incremental-load yielding and material caching) has not yet been installed.
+
+Frontend acceptance at this checkpoint: controller aim/trigger events opened the real
+Control canvas using the normal pointer handler; 177 Node tests passed. The exported
+scene reached room layout without JavaScript errors. Physical immersion, textures,
+button actuation and lower-latency accessory sampling are still unverified. Do not equate
+these browser checks or a successful device build with on-headset acceptance.

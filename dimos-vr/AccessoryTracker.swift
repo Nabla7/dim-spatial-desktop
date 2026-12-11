@@ -15,6 +15,7 @@ struct ControllerReading: Identifiable {
     var trackingState = "Waiting for pose"
     var position: [Float] = []
     var quaternion: [Float] = []
+    var aim: [String: Any] = [:]
     var timestamp: TimeInterval = 0
     var receivedAt: TimeInterval = 0
     var rateHz: Double = 0
@@ -50,6 +51,7 @@ final class AccessoryTracker {
     @ObservationIgnored private var latest: [UUID: ControllerReading] = [:]
     @ObservationIgnored private var counts: [UUID: (start: TimeInterval, count: Int)] = [:]
     @ObservationIgnored private var world: WorldTrackingProvider?
+    @ObservationIgnored private var accessoryProvider: AccessoryTrackingProvider?
     @ObservationIgnored private var trackingOrigin: Entity?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var lastUIUpdate: TimeInterval = 0
@@ -85,7 +87,7 @@ final class AccessoryTracker {
         trackingTask?.cancel(); eventTask?.cancel(); snapshotTask?.cancel()
         trackingTask = nil; eventTask = nil; snapshotTask = nil
         session.stop()
-        world = nil; trackingOrigin = nil
+        world = nil; accessoryProvider = nil; trackingOrigin = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         devices.removeAll(); latest.removeAll(); counts.removeAll(); controllers.removeAll()
@@ -101,7 +103,7 @@ final class AccessoryTracker {
         let current = generation
         trackingTask?.cancel(); eventTask?.cancel(); session.stop()
         session = ARKitSession()
-        world = nil
+        world = nil; accessoryProvider = nil
         devices.removeAll(); latest.removeAll(); counts.removeAll(); controllers.removeAll()
         let connected = GCController.controllers().filter { $0.productCategory == GCProductCategorySpatialController }
         status = connected.isEmpty ? "No spatial controllers connected. Pair both PSVR2 Sense controllers in Settings → Bluetooth." : "Requesting accessory tracking…"
@@ -139,53 +141,17 @@ final class AccessoryTracker {
                 let provider = accessories.isEmpty ? nil : AccessoryTrackingProvider(accessories: accessories)
                 let world = WorldTrackingProvider()
                 self.world = world
+                self.accessoryProvider = provider
                 var providers: [any DataProvider] = [world]
                 if let provider { providers.append(provider) }
                 try await activeSession.run(providers)
                 guard self.generation == current, !Task.isCancelled else { return }
-                guard let provider else {
+                guard provider != nil else {
                     self.status = "Headset tracking started. No spatial controllers connected; check the Sense controllers in Bluetooth."
                     return
                 }
                 self.status = "Tracking \(accessories.count) controllers. Move each hand and press its controls."
-                for await update in provider.anchorUpdates {
-                    guard self.generation == current, !Task.isCancelled else { return }
-                    let anchor = update.anchor
-                    let id = anchor.accessory.id
-                    guard var reading = self.latest[id] else { continue }
-                    let now = CACurrentMediaTime()
-                    if update.event == .removed {
-                        reading.trackingState = "Removed"
-                        reading.position = []; reading.quaternion = []; reading.receivedAt = 0
-                    } else {
-                        reading.trackingState = anchor.trackingState.description
-                        reading.timestamp = anchor.timestamp
-                        reading.receivedAt = now
-                        // The immutable identity entity belongs to the immersive scene (ARKit's
-                        // world origin). Spatial explicitly converts the accessory's separate
-                        // world-reference space into that scene, shared with DeviceAnchor.
-                        if anchor.trackingState == .positionOrientationTracked,
-                           anchor.accessory.locations.contains(.grip),
-                           let origin = self.trackingOrigin, origin.scene != nil,
-                           let converted = try? origin.transform(from: anchor.coordinateSpace(for: .grip, correction: .none)) {
-                            let transform = converted.matrix
-                            let p = transform.columns.3
-                            let q = simd_quatf(transform).vector
-                            reading.position = [p.x, p.y, p.z]
-                            reading.quaternion = [q.x, q.y, q.z, q.w]
-                        } else {
-                            reading.position = []; reading.quaternion = []
-                        }
-                        var count = self.counts[id] ?? (start: now, count: 0)
-                        count.count += 1
-                        if now - count.start >= 1 {
-                            reading.rateHz = Double(count.count) / (now - count.start)
-                            count = (start: now, count: 0)
-                        }
-                        self.counts[id] = count
-                    }
-                    self.latest[id] = reading
-                }
+
             } catch {
                 guard self.generation == current, !Task.isCancelled else { return }
                 self.status = "Cannot start accessory tracking: \(error.localizedDescription)"
@@ -194,8 +160,63 @@ final class AccessoryTracker {
         }
     }
 
+    // latestAnchors includes the most recent inertial data. anchorUpdates is the
+    // lower-rate optical stream and can already be >100 ms old when delivered.
+    // Use current, uncorrected grip poses; do not extrapolate robot targets into
+    // the future or extend the existing frontend freshness limit.
+    private func sampleAccessories(at now: TimeInterval) {
+        guard let provider = accessoryProvider, provider.state == .running else {
+            invalidatePoses("Accessory provider is not running")
+            return
+        }
+        let anchors = Dictionary(provider.latestAnchors.map { ($0.accessory.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        for id in Array(latest.keys) {
+            guard var reading = latest[id] else { continue }
+            reading.position = []; reading.quaternion = []; reading.receivedAt = 0; reading.aim = [:]
+            guard let anchor = anchors[id] else {
+                reading.trackingState = "Waiting for current grip pose"
+                latest[id] = reading
+                continue
+            }
+            reading.trackingState = anchor.trackingState.description
+            let changed = reading.timestamp != anchor.timestamp
+            reading.timestamp = anchor.timestamp
+            reading.receivedAt = now
+            // Explicitly convert accessory world-reference space into the same
+            // immersive origin used by DeviceAnchor. Never use accessory origin
+            // as grip origin or rendered display correction for robot input.
+            if anchor.trackingState == .positionOrientationTracked,
+               anchor.accessory.locations.contains(.grip),
+               let origin = trackingOrigin, origin.scene != nil,
+               let converted = try? origin.transform(from: anchor.coordinateSpace(for: .grip, correction: .none)) {
+                let transform = converted.matrix
+                let p = transform.columns.3
+                let q = simd_quatf(transform).vector
+                reading.position = [p.x, p.y, p.z]
+                reading.quaternion = [q.x, q.y, q.z, q.w]
+            }
+            if anchor.trackingState == .positionOrientationTracked,
+               anchor.accessory.locations.contains(.aim),
+               let origin = trackingOrigin, origin.scene != nil,
+               let converted = try? origin.transform(from: anchor.coordinateSpace(for: .aim, correction: .none)) {
+                let m = converted.matrix, p = m.columns.3, q = simd_quatf(m).vector
+                reading.aim = ["position": [p.x, p.y, p.z], "quaternion": [q.x, q.y, q.z, q.w],
+                               "ageMs": max(0, now - anchor.timestamp) * 1000]
+            }
+            var count = counts[id] ?? (start: now, count: 0)
+            if changed { count.count += 1 }
+            if now - count.start >= 1 {
+                reading.rateHz = Double(count.count) / (now - count.start)
+                count = (start: now, count: 0)
+            }
+            counts[id] = count
+            latest[id] = reading
+        }
+    }
+
     func publishSnapshot() {
         let now = CACurrentMediaTime()
+        if enabled { sampleAccessories(at: now) }
         var frames: [[String: Any]] = []
         for (id, device) in devices {
             guard var reading = latest[id] else { continue }
@@ -226,7 +247,7 @@ final class AccessoryTracker {
             frames.append(["id": id.uuidString, "side": reading.side, "name": reading.name,
                            "trackingState": reading.trackingState,
                            "ageMs": reading.receivedAt == 0 ? -1 : max(now - reading.receivedAt, now - reading.timestamp) * 1000,
-                           "position": reading.position, "quaternion": reading.quaternion,
+                           "position": reading.position, "quaternion": reading.quaternion, "aim": reading.aim,
                            "controlsReady": controlsReady, "buttons": buttons,
                            "axes": [0, 0, stick?.xAxis.value ?? 0, -(stick?.yAxis.value ?? 0)]])
         }
