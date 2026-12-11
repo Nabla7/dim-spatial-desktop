@@ -484,6 +484,17 @@ test('native bridge freeze, replay and delayed frames cannot keep tracking alive
   s.receive({...s.snapshot(), receivedAtMs: 1000}); await s.xr.start(); assert.equal(s.xr.enabled, false);
 });
 
+test('native tracking recovery redraws the disabled Enable control', t => {
+  const s = nativeSetup(t); let changes = 0;
+  s.provider.addEventListener('change', () => changes++);
+  s.receive(s.snapshot()); assert.equal(changes, 1);
+  s.advance(); const lost = s.snapshot(); lost.controllers[0].position = [];
+  s.receive(lost); assert.equal(changes, 2); assert.equal(s.provider.active, false);
+  s.advance(); s.receive(s.snapshot());
+  assert.equal(s.provider.active, true);
+  assert.equal(changes, 3, 'readiness recovery must redraw canvas controls, not just change the getter');
+});
+
 test('native input starts with a release gate and rejects the old accessory-origin diagnostic format', async t => {
   const s = nativeSetup(t); const old = s.snapshot(); old.version = 1;
   s.receive(old); await s.start(); assert.equal(s.xr.enabled, false);

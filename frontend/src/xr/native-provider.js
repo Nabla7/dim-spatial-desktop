@@ -45,7 +45,7 @@ export class NativeInputProvider extends EventTarget {
     })) : [];
     const reject = reason => {
       const changed = this.snapshot !== null || this.problem !== reason;
-      this.snapshot = null; this.problem = reason;
+      this.snapshot = null; this.problem = reason; this.lastState = null;
       if (changed) this.dispatchEvent(new Event('change'));
       this.dispatchEvent(new Event('frame')); return false;
     };
