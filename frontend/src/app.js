@@ -255,21 +255,24 @@ export class App extends EventTarget {
 
   // -- XR -------------------------------------------------------------------------------------------
   onSessionStart(session, reference = this.renderer.xr.getReferenceSpace()) {
+    this.sessionEvents?.abort();
+    const events = this.sessionEvents = new AbortController();
     if (this.sceneView.walk.on) this.sceneView.leave();
     this.orbit.enabled = false;
     this.dock.setMode('room');
     this.backdrop.setPassthrough(this.xr.passthrough);
     this.pointers.bindSession(session, reference);
-    reference?.addEventListener?.('reset', () => { this.controls.xr.stop(); this.xr.recenter(); });
+    reference?.addEventListener?.('reset', () => { this.controls.xr.stop(); this.xr.recenter(); }, {signal: events.signal});
     const visibility = () => {
       this.layers.feeds.setXrVisibility(session.visibilityState === 'visible');
       if (session.visibilityState !== 'visible') this.controls.disarm();
     };
-    session.addEventListener('visibilitychange', visibility);
+    session.addEventListener('visibilitychange', visibility, {signal: events.signal});
     visibility();
   }
 
   onSessionEnd() {
+    this.sessionEvents?.abort();
     this.layers.feeds.setXrVisibility(null);
     this.controls.disarm();
     if (this.sceneView.walk.on) this.sceneView.leave();

@@ -115,3 +115,5 @@ that sample); these are desktop measurements, not headset frame-rate or actuator
 Physical controller actions, image orientation, immersive placement and sustained native
 latency remain unverified. The Vision Pro became unavailable to CoreDevice after reporting
 that a passcode was required. The newest native build still needs installation/launch.
+
+Recovery follow-up: session listeners are aborted before rebinding and on end, preventing a recovered native session from executing each controller press twice; the regression suite now passes 178 tests.
