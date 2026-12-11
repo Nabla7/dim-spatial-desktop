@@ -198,7 +198,9 @@ export function openControl(app) {
     }
     for (const side of ['left', 'right']) {
       const hand = xr.hands[side], hands = xr.enabled && xr.mode === 'hands';
-      const status = !xr.enabled ? 'OFF' : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'CONTROLLER TRACKED';
+      const nativeHand = app.nativeInput?.controllerStates?.find(input => input.side === side);
+      const status = !xr.enabled ? (app.nativeInput?.available ? nativeHand?.gripTracked ? 'GRIP TRACKED' : nativeHand ? 'GRIP NOT TRACKED' : 'NOT CONNECTED' : 'OFF')
+        : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'CONTROLLER TRACKED';
       ui.text(`${side.toUpperCase()} · ${status}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(hand.engaged || (hands && hand.tracked) ? 'ok' : 'muted'), max: area.w});
     }
     // A gamepad the browser has, and the buttons it says are down: what the page reads of it can be seen.

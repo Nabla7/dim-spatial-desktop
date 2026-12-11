@@ -39,6 +39,10 @@ export class NativeInputProvider extends EventTarget {
     this.hostStatus = typeof sample.status === 'string' ? sample.status.slice(0, 500) : null;
     this.headTracked = poseValid(sample.head) && sample.head.ageMs <= MAX_AGE_MS;
     this.controllersConnected = Array.isArray(sample.controllers) ? sample.controllers.length : 0;
+    this.controllerStates = Array.isArray(sample.controllers) ? sample.controllers.map(input => ({
+      side: input.side, trackingState: input.trackingState ?? null, ageMs: input.ageMs,
+      gripTracked: !!poseValid(input), controlsReady: !!input.controlsReady,
+    })) : [];
     const reject = reason => {
       const changed = this.snapshot !== null || this.problem !== reason;
       this.snapshot = null; this.problem = reason;
@@ -59,7 +63,8 @@ export class NativeInputProvider extends EventTarget {
     if (!poseValid(sample.head)) return reject(this.hostStatus ? `Waiting for head tracking. ${this.hostStatus}` : 'Waiting for head tracking.');
     if (!Array.isArray(sample.controllers) || sample.controllers.length !== 2) return reject(`Headset tracked; ${this.controllersConnected} of 2 native controllers connected. ${this.hostStatus || ''}`.trim());
     const controllers = ['left', 'right'].map(side => sample.controllers.find(input => input.side === side));
-    if (controllers.some(input => !input || typeof input.id !== 'string' || !poseValid(input))) return reject('Waiting for both controller grip poses.');
+    const missingGrip = controllers.findIndex(input => !input || typeof input.id !== 'string' || !poseValid(input));
+    if (missingGrip >= 0) return reject(`${missingGrip === 0 ? 'Left' : 'Right'} controller grip is not tracked.`);
     if (controllers.some(input => !input.controlsReady || !vector(input.axes, 4) || input.axes.some(v => Math.abs(v) > 1) ||
         !vector(input.buttons, 7) || input.buttons.some(v => v < 0 || v > 1))) return reject('Controller button layout is incomplete. Check native controller diagnostics.');
     const identity = controllers.map(input => `${input.side}:${input.id}`).join('|');
@@ -90,7 +95,7 @@ export class NativeInputProvider extends EventTarget {
   }
   get active() { return !!this.snapshot && this.visible() && this.ageMs <= MAX_AGE_MS; }
   get reason() { return this.problem || (!this.visible() ? 'Native app is not visible.' : !this.active ? 'Native tracking expired. Enable again after tracking returns.' : 'Native head and both controller grips tracked.'); }
-  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, headTracked: !!this.headTracked, controllersConnected: this.controllersConnected ?? 0, hostStatus: this.hostStatus ?? null, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence}; }
+  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, headTracked: !!this.headTracked, controllersConnected: this.controllersConnected ?? 0, controllers: this.controllerStates ?? [], hostStatus: this.hostStatus ?? null, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence}; }
 
   frame() {
     if (!this.active) return null;
