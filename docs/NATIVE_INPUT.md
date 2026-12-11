@@ -120,3 +120,30 @@ latency remain unverified. The Vision Pro became unavailable to CoreDevice after
 that a passcode was required. The newest native build still needs installation/launch.
 
 Recovery follow-up: session listeners are aborted before rebinding and on end, preventing a recovered native session from executing each controller press twice; the regression suite now passes 178 tests.
+
+## Input-delivery diagnostics (December 12)
+
+Native capture time now identifies the start of pose acquisition. Previously it was
+stamped after acquisition although pose ages referred to its start, understating age
+by acquisition duration. This fixes age accounting; it does not establish the cause
+of physical tracking holds. The existing 150 ms freshness limit is unchanged.
+
+Stats → Streams and exported client diagnostics retain native acquisition gaps/work,
+bridge round trips, busy skips, sequence gaps, receipt/acceptance ages, scene export/apply
+durations, and the last rejected frame. Replay frames cannot overwrite accepted pose
+diagnostics or refresh expiry. Timing fields are optional for older native hosts.
+Maxima are historical, with acquisition reset on tracking reconfiguration and host
+timings scoped to that WebView host; correlation with a hold is still required.
+The native sandbox's existing `native-input-status.json` also retains host timings.
+
+The backend's existing three-point reference status reports per-source receipt/capture
+times, complete-frame gaps, assembly skew, invalid/old message counts, and missing
+members of the newest pending frame. Traffic arriving is distinct from completing a
+fresh head/left/right frame. No lease, thread, worker, transport, or control timeout changed.
+
+Validation: 186 Node tests, the standalone Swift timing regression, Desktop app contract
+check and a generic visionOS device build pass. Backend diagnostics pass 166 focused
+reference/coordinator tests. Physical AVP timing and recovery remain pending: CoreDevice
+reported the headset unavailable, so this native build has not been installed or tested
+on the headset. After pose loss, release buttons and reselect the backend tracking mode
+if it is paused; a stopped frontend session additionally requires Enable.

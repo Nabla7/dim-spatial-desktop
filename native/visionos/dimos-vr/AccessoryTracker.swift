@@ -56,6 +56,7 @@ final class AccessoryTracker {
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var lastUIUpdate: TimeInterval = 0
     @ObservationIgnored private let bridgeID = UUID().uuidString
+    @ObservationIgnored private var acquisitionTiming = NativeTiming()
 
     func start(origin: Entity) {
         guard !enabled else { return }
@@ -101,6 +102,7 @@ final class AccessoryTracker {
         guard enabled else { return }
         generation += 1
         let current = generation
+        acquisitionTiming = NativeTiming()
         trackingTask?.cancel(); eventTask?.cancel(); session.stop()
         session = ARKitSession()
         world = nil; accessoryProvider = nil
@@ -216,6 +218,10 @@ final class AccessoryTracker {
 
     func publishSnapshot() {
         let now = CACurrentMediaTime()
+        // Poses/ages below refer to this instant. Stamping after acquisition
+        // would hide its duration from the receiver's freshness calculation.
+        let capturedAtMs = Date().timeIntervalSince1970 * 1000
+        acquisitionTiming.begin(at: now)
         if enabled { sampleAccessories(at: now) }
         var frames: [[String: Any]] = []
         for (id, device) in devices {
@@ -263,9 +269,11 @@ final class AccessoryTracker {
             head = ["position": [p.x, p.y, p.z], "quaternion": [q.x, q.y, q.z, q.w], "ageMs": 0]
         }
         sequence += 1
+        acquisitionTiming.finish(at: CACurrentMediaTime())
         onSnapshot?([
             "version": 2, "active": enabled, "sessionID": "\(bridgeID)-\(generation)", "sequence": sequence,
-            "coordinateSpace": "arkit-immersive", "poseLocation": "grip", "capturedAtMs": Date().timeIntervalSince1970 * 1000,
+            "coordinateSpace": "arkit-immersive", "poseLocation": "grip", "capturedAtMs": capturedAtMs,
+            "acquisitionTiming": acquisitionTiming.report,
             "head": head, "controllers": frames, "status": status,
             "connectedDevices": GCController.controllers().map { ["name": $0.vendorName ?? "Unknown", "category": $0.productCategory] }
         ])

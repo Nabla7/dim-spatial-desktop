@@ -4,8 +4,8 @@ This is Pim's existing Xcode project, now providing native Vision Pro head track
 PSVR2 Sense controller inputs to Spatial Desktop's existing teleoperation path. It is
 saved in `dim-spatial-desktop/native/visionos` with the original Xcode repository's
 commit history preserved. There is no released native package or alternate robot
-command publisher. The original Desktop/dimos-vr checkout remains the installed build's
-source; future changes belong here.
+command publisher. This directory is the canonical source; the December 12 build
+has not been installed because the paired headset is unavailable.
 
 **Native immersive scene rendering is now implemented as a prototype, with physical
 acceptance now observed on the physical headset.** `SpatialScene.swift` renders the existing Spatial Desktop scene as
@@ -32,7 +32,7 @@ sustained reliability, real-robot operation and all bindings are not established
    grip/trigger control grippers, right primary face button records, and all four face
    buttons request the shared emergency stop. Native PSVR2 does not provide foot tracking.
 5. Losing an individual pose neutralizes that hand and preserves the enabled session;
-   release grips before resuming. Bridge loss, session reset, stop or background still
+   release buttons and reselect the backend tracking mode if paused. Bridge loss, session reset, stop or background still
    disables teleop and requires explicit Enable again. The desktop's red E-STOP remains available.
 
 The browser path is unchanged. Safari is not a substitute for native PSVR2 acquisition.

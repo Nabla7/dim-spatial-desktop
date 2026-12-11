@@ -15,6 +15,10 @@ const pose = value => ({emulatedPosition: false, transform: {
   position: Object.fromEntries(['x', 'y', 'z'].map((key, i) => [key, value.position[i]])),
   orientation: Object.fromEntries(['x', 'y', 'z', 'w'].map((key, i) => [key, value.quaternion[i]])),
 }});
+const timing = value => value && typeof value === 'object' ? Object.fromEntries(
+  ['count', 'gapMs', 'maxGapMs', 'durationMs', 'maxDurationMs'].filter(key => Number.isFinite(value[key]) && value[key] >= 0).map(key => [key, value[key]])) : null;
+const deliveryStats = () => ({received: 0, accepted: 0, replayed: 0, rejected: 0, sequenceGaps: 0,
+  poseLossFrames: 0, maxReceiptGapMs: 0, maxAcceptedGapMs: 0, maxBridgeAgeMs: 0, lastRejection: null});
 
 export class NativeInputProvider extends EventTarget {
   constructor({target = globalThis, clock = () => performance.now(), visible = () => globalThis.document?.visibilityState !== 'hidden'} = {}) {
@@ -22,6 +26,7 @@ export class NativeInputProvider extends EventTarget {
     this.host = target.webkit?.messageHandlers?.dimosNativeTracking;
     this.snapshot = null; this.session = null; this.reference = new EventTarget(); this.sequence = -1;
     this.problem = 'Start native controller tracking.';
+    this.delivery = deliveryStats(); this.receivedAt = null; this.acceptedAt = null;
     this.receive = event => this.accept(event.detail);
     target.addEventListener('dimos-native-input', this.receive);
     this.dispose = () => target.removeEventListener('dimos-native-input', this.receive);
@@ -43,6 +48,32 @@ export class NativeInputProvider extends EventTarget {
   accept(sample) {
     if (sample?.version !== 2) return;
     this.available = true;
+    const now = this.clock();
+    const reject = reason => {
+      this.delivery.rejected++;
+      this.delivery.lastRejection = {reason, sequence: Number.isSafeInteger(sample.sequence) ? sample.sequence : null,
+        capturedAtMs: Number.isFinite(sample.capturedAtMs) ? sample.capturedAtMs : null,
+        bridgeAgeMs: Number.isFinite(sample.bridgeAgeMs) ? sample.bridgeAgeMs : null};
+      const changed = this.snapshot !== null || this.problem !== reason;
+      this.snapshot = null; this.problem = reason; this.lastState = null;
+      if (changed) this.dispatchEvent(new Event('change'));
+      this.dispatchEvent(new Event('frame')); return false;
+    };
+    if (typeof sample.sessionID !== 'string' || !Number.isSafeInteger(sample.sequence) || sample.sequence < 0) return reject('Invalid native input session.');
+    if (sample.sessionID === this.sessionID && sample.sequence <= this.sequence) {
+      this.delivery.replayed++; return false;
+    }
+    if (sample.sessionID !== this.sessionID) {
+      this.reference.dispatchEvent(new Event('reset'));
+      this.reference = new EventTarget(); this.session = null; this.sessionID = sample.sessionID;
+      this.delivery = deliveryStats(); this.receivedAt = null; this.acceptedAt = null;
+    } else {
+      this.delivery.sequenceGaps += sample.sequence - this.sequence - 1;
+    }
+    this.delivery.received++;
+    if (this.receivedAt !== null) this.delivery.maxReceiptGapMs = Math.max(this.delivery.maxReceiptGapMs, now - this.receivedAt);
+    this.receivedAt = now;
+    this.sequence = sample.sequence;
     this.hostStatus = typeof sample.status === 'string' ? sample.status.slice(0, 500) : null;
     this.headTracked = poseValid(sample.head) && sample.head.ageMs <= MAX_AGE_MS;
     this.controllersConnected = Array.isArray(sample.controllers) ? sample.controllers.length : 0;
@@ -52,19 +83,10 @@ export class NativeInputProvider extends EventTarget {
       buttons: vector(input.buttons, 7) ? [...input.buttons] : null,
       axes: vector(input.axes, 4) ? [...input.axes] : null,
     })) : [];
-    const reject = reason => {
-      const changed = this.snapshot !== null || this.problem !== reason;
-      this.snapshot = null; this.problem = reason; this.lastState = null;
-      if (changed) this.dispatchEvent(new Event('change'));
-      this.dispatchEvent(new Event('frame')); return false;
-    };
-    if (typeof sample.sessionID !== 'string' || !Number.isSafeInteger(sample.sequence) || sample.sequence < 0) return reject('Invalid native input session.');
-    if (sample.sessionID === this.sessionID && sample.sequence <= this.sequence) return false;
-    if (sample.sessionID !== this.sessionID) {
-      this.reference.dispatchEvent(new Event('reset'));
-      this.reference = new EventTarget(); this.session = null; this.sessionID = sample.sessionID;
-    }
-    this.sequence = sample.sequence;
+    this.acquisitionTiming = timing(sample.acquisitionTiming);
+    this.hostTiming = {bridge: timing(sample.hostTiming?.bridge), sceneExport: timing(sample.hostTiming?.sceneExport),
+      sceneApply: timing(sample.hostTiming?.sceneApply), skippedInFlight: Number.isSafeInteger(sample.hostTiming?.skippedInFlight) && sample.hostTiming.skippedInFlight >= 0 ? sample.hostTiming.skippedInFlight : null};
+    if (Number.isFinite(sample.bridgeAgeMs)) this.delivery.maxBridgeAgeMs = Math.max(this.delivery.maxBridgeAgeMs, sample.bridgeAgeMs);
     if (!sample.active) return reject(this.hostStatus || 'Native tracking stopped. Start controller tracking in the app.');
     if (sample.coordinateSpace !== 'arkit-immersive' || sample.poseLocation !== 'grip') return reject('Native poses are not in the supported grip coordinate space.');
     if (!Number.isFinite(sample.bridgeAgeMs) || sample.bridgeAgeMs < -5 || sample.bridgeAgeMs > MAX_AGE_MS || !Number.isFinite(sample.receivedAtMs) ||
@@ -87,9 +109,13 @@ export class NativeInputProvider extends EventTarget {
       source.gamepad.buttons = controllers[i].buttons.map(value => ({value, pressed: value > 0.5}));
     }
     this.snapshot = {...sample, controllers};
+    this.delivery.accepted++;
+    if (this.acceptedAt !== null) this.delivery.maxAcceptedGapMs = Math.max(this.delivery.maxAcceptedGapMs, now - this.acceptedAt);
+    this.acceptedAt = now;
+    if (!this.active) this.delivery.poseLossFrames++;
     this.problem = !this.poseFresh(sample.head) ? 'Waiting for current head tracking.'
       : controllers.length !== 2 ? `Headset tracked; ${controllers.length} of 2 native controllers connected. ${this.hostStatus || ''}`.trim()
-      : controllers.some(input => !this.poseFresh(input)) ? 'Waiting for current controller grip tracking. Lost poses are held; release grips before resuming.' : null;
+      : controllers.some(input => !this.poseFresh(input)) ? 'Waiting for current controller grip tracking. Release buttons; if backend tracking is paused, reselect its tracking mode.' : null;
     // Panel updates happen only for readiness/session changes, not for every 60 Hz sample.
     const state = `${this.sessionID}|${identity}|${this.active}|${this.problem}`;
     if (state !== this.lastState) { this.lastState = state; this.dispatchEvent(new Event('change')); }
@@ -112,7 +138,11 @@ export class NativeInputProvider extends EventTarget {
   get connected() { return !!this.snapshot && this.visible() && this.deliveryAgeMs <= MAX_AGE_MS; }
   get active() { return this.connected && this.snapshot.controllers.length === 2 && this.ageMs <= MAX_AGE_MS; }
   get reason() { return this.problem || (!this.visible() ? 'Native app is not visible.' : !this.active ? 'Native tracking expired. Enable again after tracking returns.' : 'Native head and both controller grips tracked.'); }
-  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, headTracked: !!this.headTracked, controllersConnected: this.controllersConnected ?? 0, controllers: this.controllerStates ?? [], hostStatus: this.hostStatus ?? null, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence}; }
+  get diagnostics() { return {available: this.available, active: this.active, reason: this.reason, headTracked: !!this.headTracked, controllersConnected: this.controllersConnected ?? 0, controllers: this.controllerStates ?? [], hostStatus: this.hostStatus ?? null, ageMs: Number.isFinite(this.ageMs) ? this.ageMs : null, sequence: this.sequence,
+    delivery: {...this.delivery, scope: 'current native input session; maxima are historical, not proof of cause',
+      lastReceiptAgeMs: this.receivedAt === null ? null : Math.max(0, this.clock() - this.receivedAt),
+      lastAcceptedAgeMs: this.acceptedAt === null ? null : Math.max(0, this.clock() - this.acceptedAt)},
+    acquisitionTiming: this.acquisitionTiming ?? null, hostTiming: this.hostTiming ?? null}; }
 
   frame() {
     if (!this.connected || !this.session) return null;

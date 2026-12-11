@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import Security
 import RealityKit
+import QuartzCore
 
 /// Embeds Desktop and supplies native input to its existing control adapter.
 struct WebViewHost: UIViewRepresentable {
@@ -58,6 +59,10 @@ struct WebViewHost: UIViewRepresentable {
         let requestTracking: (Bool) -> Void
         var bridgeReport: [String: Any] = [:]
         var lastBridgeReport: TimeInterval = 0
+        var bridgeTiming = NativeTiming()
+        var sceneExportTiming = NativeTiming()
+        var sceneApplyTiming = NativeTiming()
+        var skippedInFlight = 0
         let reportPage: (String) -> Void
         let reportError: (String) -> Void
         init(tracker: AccessoryTracker, spatialScene: SpatialScene, requestTracking: @escaping (Bool) -> Void,
@@ -74,6 +79,7 @@ struct WebViewHost: UIViewRepresentable {
                     if let self, self.spatialScene.root.scene != nil,
                        let webView = self.webView, let actual = webView.url, let expected = self.loadedURL,
                        let origin = DesktopOrigin(expected), DesktopOrigin(actual) == origin {
+                        self.sceneExportTiming.begin(at: CACurrentMediaTime())
                         do {
                             let packet = try await webView.callAsyncJavaScript("""
                                 function read(target) {
@@ -87,10 +93,17 @@ struct WebViewHost: UIViewRepresentable {
                                 }
                                 return read(window);
                                 """, arguments: ["epoch": self.spatialScene.epoch], in: nil, contentWorld: .page)
+                            self.sceneExportTiming.finish(at: CACurrentMediaTime())
                             if let error = (packet as? [String: Any])?["error"] as? String { self.spatialScene.status = "Scene export: \(error)" }
-                            else if let packet { try await self.spatialScene.apply(packet) }
+                            else if let packet {
+                                self.sceneApplyTiming.begin(at: CACurrentMediaTime())
+                                try await self.spatialScene.apply(packet)
+                                self.sceneApplyTiming.finish(at: CACurrentMediaTime())
+                            }
                             self.bridgeReport["scene"] = self.spatialScene.status
                         } catch {
+                            self.sceneExportTiming.finish(at: CACurrentMediaTime())
+                            self.sceneApplyTiming.finish(at: CACurrentMediaTime())
                             self.spatialScene.reset()
                             self.spatialScene.status = "Scene rendering: \(error.localizedDescription)"
                         }
@@ -135,7 +148,8 @@ struct WebViewHost: UIViewRepresentable {
         }
 
         func send(_ snapshot: [String: Any]) {
-            guard !inFlight, let webView, let actual = webView.url, let expected = loadedURL else { return }
+            if inFlight { skippedInFlight += 1; return }
+            guard let webView, let actual = webView.url, let expected = loadedURL else { return }
             bridgeReport["actualHost"] = actual.host
             bridgeReport["expectedHost"] = expected.host
             bridgeReport["sequence"] = snapshot["sequence"]
@@ -148,9 +162,18 @@ struct WebViewHost: UIViewRepresentable {
                 bridgeReport["state"] = "blocked_origin"; saveBridge(); return
             }
             inFlight = true
+            bridgeTiming.begin(at: CACurrentMediaTime())
+            var payload = snapshot
+            payload["hostTiming"] = timingReport
+            let sample = payload
             // Typed arguments avoid interpolating native strings into JavaScript source.
             Task { [weak self, weak webView] in
-                defer { self?.inFlight = false }
+                defer {
+                    self?.bridgeTiming.finish(at: CACurrentMediaTime())
+                    self?.bridgeReport["timing"] = self?.timingReport
+                    self?.inFlight = false
+                    self?.saveBridge(force: (snapshot["active"] as? Bool) != true)
+                }
                 guard let webView else { return }
                 do {
                     let result = try await webView.callAsyncJavaScript("""
@@ -170,15 +193,20 @@ struct WebViewHost: UIViewRepresentable {
                         }
                         deliver(window);
                         return {recipients};
-                        """, arguments: ["snapshot": snapshot], in: nil, contentWorld: .page)
+                        """, arguments: ["snapshot": sample], in: nil, contentWorld: .page)
                     self?.bridgeReport["state"] = "delivered"
                     self?.bridgeReport["result"] = result
-                    self?.saveBridge(force: (snapshot["active"] as? Bool) != true)
                 } catch {
                     self?.bridgeReport["state"] = "error"; self?.bridgeReport["error"] = error.localizedDescription
-                    self?.saveBridge(); self?.reportError("Native bridge: \(error.localizedDescription)")
+                    self?.reportError("Native bridge: \(error.localizedDescription)")
                 }
                 }
+        }
+
+        private var timingReport: [String: Any] {
+            ["scope": "since host created; durations describe last completed calls",
+             "bridge": bridgeTiming.report, "skippedInFlight": skippedInFlight,
+             "sceneExport": sceneExportTiming.report, "sceneApply": sceneApplyTiming.report]
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
