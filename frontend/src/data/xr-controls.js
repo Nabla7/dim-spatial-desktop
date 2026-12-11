@@ -35,7 +35,20 @@ export function xrBinding(modules) {
     return found.length === 1 ? found[0] : null;
   };
   const engagement = one('hand_buttons', 'std_msgs.UInt32', 'out');
-  return {...inputs[0], engagement: engagement ?? null, selector: selectors[0] ?? null, head: one('webxr_head', 'geometry_msgs.PoseStamped'), pad: one('webxr_gamepad', 'sensor_msgs.Joy')};
+  return {...inputs[0], engagement: engagement ?? null, selector: selectors[0] ?? null, head: one('webxr_head', 'geometry_msgs.PoseStamped'), pad: one('webxr_gamepad', 'sensor_msgs.Joy'), body: one('webxr_body', 'std_msgs.String')};
+}
+
+// Optional named body joints use the same snapshot contract as the WebXR backend.
+// Capability comes from the frame, never a headset brand or user-agent string.
+export function bodySample(frame, reference, now, frameId) {
+  const joints = frame.body ? {} : null;
+  if (frame.body) for (const [name, space] of frame.body) {
+    const pose = poseMessage(name, frame.getPose(space, reference), now);
+    if (!pose) continue;
+    const {position: p, orientation: q} = pose.pose;
+    joints[name] = {position: [p.x, p.y, p.z], orientation: [q.x, q.y, q.z, q.w]};
+  }
+  return {data: JSON.stringify({type: 'body_tracking_snapshot', capture_time_s: now / 1000, frame_id: frameId, joints})};
 }
 
 // A controller the headset tracks in a hand. A pinch (a transient pointer) and a tracked hand are not one.
@@ -77,6 +90,8 @@ export class XRControls {
     this.handEngagement = false; this.engagementSubscription = null;
     this.startupStage = null; this.cancelStart = null;
     this.trace = {frames: 0, samples: 0, maxFrameGapMs: 0, lastSampleAt: null, sequence: 0}; this.lastStop = null;
+    this.bodyTracking = {jointCount: 0, lastSampleAt: null};
+    this.help = null;
     this.resetHands();
   }
 
@@ -91,10 +106,18 @@ export class XRControls {
 
   discover(modules) {
     const binding = xrBinding(modules);
-    const identity = b => b ? [b.module.id, b.pose.key, b.joy.key, b.selector?.id, b.head?.key, b.pad?.key, b.engagement?.key].join('|') : '';
-    if (identity(binding) !== identity(this.binding)) this.stop();
+    const identity = b => b ? [b.module.id, b.pose.key, b.joy.key, b.selector?.id, b.head?.key, b.pad?.key, b.body?.key, b.engagement?.key].join('|') : '';
+    const changed = identity(binding) !== identity(this.binding);
+    if (changed) { this.stop(); this.help = null; }
     this.binding = binding;
     this.calibration.discover(binding?.module);
+    if (changed && binding?.module.rpcs.some(rpc => rpc.name === 'get_teleop_help')) {
+      gateway.callRpc(binding.module.id, 'get_teleop_help', {}).then(answer => {
+        if (this.binding === binding && answer.ok && typeof answer.result === 'string') {
+          this.help = answer.result; this.controls.emit();
+        }
+      }).catch(() => {});
+    }
   }
 
   // Called only by the HEADSET ARMS button. Never select a source or acquire command rights on load.
@@ -132,11 +155,11 @@ export class XRControls {
         }
       }
       // With the hands: the head they are measured from, and the gamepad they hold.
-      for (const extra of ['head', 'pad']) {
-        const stream = (mode === 'hands' || extra === 'head') && binding[extra];
+      for (const extra of ['head', 'pad', 'body']) {
+        const stream = (mode === 'hands' || extra !== 'pad') && binding[extra];
         this.targets[extra] = stream ? {...stream, publisherKey: `${stream.key}#${extra}`, live: true, options: {delivery: 'latest', latencyLimit: 100, priority: 2}} : null;
       }
-      const extras = [this.targets.head, this.targets.pad].filter(Boolean);
+      const extras = [this.targets.head, this.targets.pad, this.targets.body].filter(Boolean);
       await step('claiming robot controls', c.claim([binding.pose.key, binding.joy.key, ...extras.map(target => target.key)]));
       if (!current()) return;
       if (c.lease.status !== 'held') throw new Error(c.lease.reason || 'Could not acquire the controls.');
@@ -149,6 +172,7 @@ export class XRControls {
       if (!current()) return;
       // The deadmen put both hands and the gamepad at rest if the page/link disappears. The backend also expires input.
       const deadmen = [...SIDES.map(side => [this.targets[side].joy, neutralJoy(side)]), ...(this.targets.pad ? [[this.targets.pad, padMessage(null)]] : [])];
+      if (this.targets.body) deadmen.push([this.targets.body, bodySample({}, null, 0, `webxr-${generation}`)]);
       await step('setting disconnect stops', Promise.all(deadmen.map(async ([target, message]) => {
         const entry = c.entry(target), bytes = c.encode(target.type, message);
         if (!bytes) throw new Error('Controller message encoding is unavailable.');
@@ -161,6 +185,8 @@ export class XRControls {
         if (!answer.ok || answer.result?.source !== mode) throw new Error(mode === 'hands' ? 'This robot does not take a headset\'s hands. Use tracked controllers.' : answer.error || 'Headset input was not selected.');
       }
       this.mode = mode; this.lastSent = -Infinity; this.lastFrame = null;
+      this.bodyPresent = false;
+      this.bodyTracking = {jointCount: 0, lastSampleAt: null};
       this.calibrating = calibrating;
       this.padTeleop.reset(this.gamepads());
       if (mode === 'hands' && binding.engagement) {
@@ -216,7 +242,9 @@ export class XRControls {
     this.engagementSubscription?.close(); this.engagementSubscription = null; this.handEngagement = false;
     if (was) for (const side of SIDES) this.neutral(side);
     if (was && this.targets.pad) this.controls.publish(this.targets.pad, this.controls.encode(this.targets.pad.type, padMessage(null)));
+    if (was && this.targets.body) this.controls.publish(this.targets.body, this.controls.encode(this.targets.body.type, bodySample({}, null, performance.now(), `webxr-${this.generation}`)));
     this.resetHands();
+    this.bodyTracking = {jointCount: 0, lastSampleAt: null};
     if (was) this.controls.emit();
   }
 
@@ -259,6 +287,14 @@ export class XRControls {
     this.calibration.frame(now);
     let changed = false;
     const captureTime = Date.now();
+    if (this.targets.body && (frame.body || this.bodyPresent)) {
+      const target = this.targets.body, sample = bodySample(frame, reference, now, `webxr-${this.generation}`);
+      const jointCount = Object.keys(JSON.parse(sample.data).joints ?? {}).length;
+      changed ||= jointCount !== this.bodyTracking.jointCount;
+      this.bodyTracking = {jointCount, lastSampleAt: captureTime};
+      c.publish(target, c.encode(target.type, sample));
+      this.bodyPresent = !!frame.body;
+    }
     this.trace.samples++; this.trace.lastSampleAt = captureTime;
     this.trace.sequence = (this.trace.sequence + 1) >>> 0;
     const publish = (target, message) => {

@@ -11,6 +11,7 @@ import {Rect} from '../ui/rect.js';
 import {gateway} from '../data/gateway.js';
 import {FORM_ASK} from '../data/agents.js';
 import {PLUMBING} from '../data/controls.js';
+import {choiceOptions, invocation, taskRpcs} from '../data/rpc-choices.js';
 import {brief, coerce, editable, hz, paramHint, paramKind, parseDoc, pythonValue, words} from '../util.js';
 import {codingAgent, openAgent} from './agent.js';
 import {openControl} from './control.js';
@@ -29,11 +30,16 @@ function noteFrom(text) {
   return {summary: String(note.summary || ''), moves: !!note.moves_robot, params: note.params && typeof note.params === 'object' ? note.params : {}, kwargs: note.kwargs && typeof note.kwargs === 'object' ? note.kwargs : null, how: String(note.how || '')};
 }
 
-export function openModule(app, moduleId) {
-  const id = `module:${moduleId}`;
+export function openModule(app, moduleId, {taskName = null} = {}) {
+  const id = `module:${moduleId}${taskName ? `:task:${taskName}` : ''}`;
   if (app.dock.has(id)) { app.dock.close(id); return; }
-  const state = {tab: 'rpcs', open: null, values: {}, results: {}, armed: null, armedAt: 0, code: {}, source: {}, notes: {}, more: {}, plumbing: false};
-  const module = () => app.blueprint.module(moduleId);
+  const state = {tab: 'rpcs', open: null, values: {}, results: {}, armed: null, armedAt: 0, code: {}, source: {}, notes: {}, more: {}, plumbing: false, choices: {}};
+  const module = () => {
+    const base = app.blueprint.module(moduleId);
+    if (!base) return null;
+    const tasks = app.controls.tasks.tasks.filter(task => task.module.id === moduleId && (!taskName || task.name === taskName));
+    return {...base, rpcs: [...tasks.flatMap(taskRpcs), ...(taskName ? [] : base.rpcs)]};
+  };
   // What was typed last time and what an agent explained are kept per class, so they are there for the next run.
   const memory = rpc => `${module()?.cls}.${rpc.name}`;
   const signature = rpc => `${rpc.name}(${rpc.params.map(param => `${param.name}: ${param.type || 'Any'}${param.required ? '' : ` = ${param.default}`}`).join(', ')})${rpc.returns ? ` → ${rpc.returns}` : ''}`;
@@ -55,7 +61,9 @@ export function openModule(app, moduleId) {
   // The values as the call would send them. Throws "<parameter> <what is wrong>".
   function kwargsOf(rpc) {
     const values = valuesOf(rpc), kwargs = {};
-    for (const param of rpc.params) {
+    for (const original of rpc.params) {
+      const param = parameter(rpc, original);
+      if (param.choices_from && !state.choices[`${rpc.name}.${param.name}`]?.ready) throw new Error(`${param.name}: choices are not available yet`);
       const kind = paramKind(param), raw = values[param.name];
       if (kind === 'object') { if (param.required) throw new Error(`${param.name} ${`is a Python object (${param.type}); the page cannot build one`}`); continue; }
       if (raw === undefined || raw === '') { if (param.required) throw new Error(`${param.name} is required`); continue; }
@@ -65,12 +73,15 @@ export function openModule(app, moduleId) {
   }
 
   async function call(rpc) {
+    if (rpc.schemaMissing) return;
+    if (rpc.task && !/^(get|list|describe|status)(_|$)/.test(rpc.method) && !app.controls.tasks.canInvoke(rpc.task, rpc.method)) return;
     let kwargs;
     try { kwargs = kwargsOf(rpc); } catch (error) { state.results[rpc.name] = {ok: false, text: error.message, at: Date.now()}; panel.invalidate(); return; }
     const started = performance.now();
     state.results[rpc.name] = {pending: true}; panel.busy = true; panel.invalidate();
     try {
-      const answer = await gateway.callRpc(moduleId, rpc.name, kwargs);
+      const target = invocation(rpc, kwargs);
+      const answer = await gateway.callRpc(moduleId, target.method, target.kwargs);
       // A result with no JSON form arrives as its Python repr: say what it is instead of printing an address.
       const opaque = typeof answer.result === 'string' && /^<([\w.]+) object at 0x[0-9a-f]+>$/.exec(answer.result);
       const shown = answer.result == null ? 'Done. The call returned nothing.' : opaque ? `Done. It returned a ${opaque[1].split('.').pop()}, a Python object the gateway cannot show as JSON.` : brief(answer.result, 1200);
@@ -80,6 +91,30 @@ export function openModule(app, moduleId) {
       state.results[rpc.name] = {ok: false, text: error.message, ms: performance.now() - started, at: Date.now()};
     }
     panel.busy = false; panel.invalidate();
+  }
+
+  function parameter(rpc, param) {
+    return {...param, ...(state.choices[`${rpc.name}.${param.name}`]?.options || {})};
+  }
+
+  async function loadChoices(rpc, param) {
+    const key = `${rpc.name}.${param.name}`;
+    if (state.choices[key]) return;
+    const entry = state.choices[key] = {pending: true}, run = app.blueprint.runId;
+    try {
+      const provider = param.choices_from;
+      const declared = rpc.task ? rpc.task.commands[provider]?.parameters
+        : app.blueprint.module(moduleId)?.rpcs.find(item => item.name === provider)?.params;
+      if (!declared || declared.some(p => p.required)) throw new Error('Choice provider is not a declared zero-argument command');
+      const target = invocation(rpc.task ? {...rpc, method: provider} : {name: provider}, {});
+      const answer = await gateway.callRpc(moduleId, target.method, target.kwargs, {timeout: 5000});
+      if (!answer.ok) throw new Error(answer.error || 'Could not read choices');
+      if (run !== app.blueprint.runId) return;
+      entry.options = choiceOptions(answer.result, param); entry.ready = true;
+      const values = valuesOf(rpc);
+      if (!entry.options.choices.includes(values[param.name])) values[param.name] = param.required ? entry.options.choices[0] : undefined;
+    } catch (error) { entry.error = error.message; }
+    finally { entry.pending = false; panel.invalidate(); }
   }
 
   // Restart and unload change the running robot stack: the first press arms the button, the second acts.
@@ -116,7 +151,7 @@ export function openModule(app, moduleId) {
 
   // -- the method's code, and an agent's reading of it ------------------------------------------------
   function sourceOf(rpc) {
-    return state.source[rpc.name] ??= gateway.source(module().cls, rpc.name).then(found => { state.source[rpc.name] = found; panel.invalidate(); return found; })
+    return state.source[rpc.name] ??= gateway.source(rpc.owner || module().cls, rpc.method || rpc.name).then(found => { state.source[rpc.name] = found; panel.invalidate(); return found; })
       .catch(error => { const none = {missing: error.status === 404 ? 'This method was not found in the dimos checkout Desktop uses.' : `The code could not be read: ${error.message}`}; state.source[rpc.name] = none; panel.invalidate(); return none; });
   }
 
@@ -179,6 +214,7 @@ export function openModule(app, moduleId) {
 
   // One parameter: its name and type, its editor, then what is known about it. Returns the height used.
   function drawParam(ui, area, y, rpc, param, help, example) {
+    if (param.choices_from) { void loadChoices(rpc, param); param = parameter(rpc, param); }
     const values = valuesOf(rpc), kind = paramKind(param), key = `${rpc.name}.${param.name}`, fieldId = `p:${key}`;
     const set = value => { values[param.name] = value; if (panel.focusId === fieldId && typeof value === 'string') app.text.set(value); };
     const line = new Rect(area.x, y, area.w, FIELD), label = line.cutLeft(area.w * 0.34, 10), control = line.inset(0, 4);
@@ -186,6 +222,15 @@ export function openModule(app, moduleId) {
     ui.text(String(param.type || 'any') + (param.required ? '' : ' · optional'), label.x, label.cy + 12, {size: SIZE.xs - 2, family: 'mono', color: ui.tone(kind === 'object' ? 'warn' : 'muted', 0.8), max: label.w});
     let used = FIELD + 4;
     const note = (text, tone = 'muted') => { used += ui.wrap(text, new Rect(area.x + 2, y + used, area.w - 4, 0), {size: SIZE.xs, color: ui.tone(tone, tone === 'muted' ? 0.9 : 1), lineHeight: 1.4, maxLines: 6}) + 6; };
+
+    if (param.choices_from) {
+      const entry = state.choices[key];
+      if (!entry?.ready || !param.choices?.length) {
+        note(entry?.error || (entry?.ready ? 'No choices are currently available.' : 'Loading available choices…'), entry?.error ? 'danger' : 'muted');
+        if (entry?.error) { ui.button(new Rect(area.x, y + used, 140, 32), 'RETRY', () => { delete state.choices[key]; }, {id: `${fieldId}:retry`, size: SIZE.xs}); used += 40; }
+        return used;
+      }
+    }
 
     if (kind === 'object') {
       // Not a field: nothing typed here could become this object.
@@ -203,13 +248,11 @@ export function openModule(app, moduleId) {
     if (kind === 'bool') ui.toggle(control, '', values[param.name], set, {id: fieldId});
     else if (kind === 'choice') {
       const choices = param.choices;
-      if (choices.length <= 4) ui.chips(control, choices.map(choice => [choice, String(choice)]), values[param.name], set, {id: fieldId});
-      else {
-        const index = Math.max(0, choices.indexOf(values[param.name]));
-        ui.button(control.cutLeft(40, 6), '', () => set(choices[(index - 1 + choices.length) % choices.length]), {id: `${fieldId}:prev`, icon: 'back'});
-        ui.button(control.cutRight(40, 6), '', () => set(choices[(index + 1) % choices.length]), {id: `${fieldId}:next`, icon: 'chevron'});
-        ui.text(String(values[param.name] ?? '—'), control.cx, control.cy + 1, {size: SIZE.md, family: 'mono', align: 'center', max: control.w});
-      }
+      const items = choices.map((choice, i) => [choice, param.choiceLabels?.[i] || String(choice)]);
+      if (!param.required) items.unshift([undefined, 'Use default']);
+      ui.text(param.choiceLabels?.[choices.indexOf(values[param.name])] || String(values[param.name] ?? (values[param.name] === null ? 'None' : 'Use default')),
+        control.x, control.cy, {size: SIZE.sm, color: ui.tone('primary'), max: control.w});
+      used += flow(ui, area.x, y + used, area.w, items, {id: fieldId, limit: 3, selected: values[param.name], onPick: set});
     } else {
       const numeric = kind === 'int' || kind === 'float', range = rangeOf(rpc, param);
       if (numeric) {
@@ -260,6 +303,10 @@ export function openModule(app, moduleId) {
     y += 6;
     text(signature(rpc), {size: SIZE.xs, family: 'mono', color: ui.tone('primary', 0.9), maxLines: 4, lineHeight: 1.4});
     if (doc.summary) text(doc.summary, {size: SIZE.sm, color: ui.tone('muted'), maxLines: 8});
+    if (rpc.schemaMissing) {
+      text('Restart the stack to load structured task parameters.', {size: SIZE.sm, color: ui.tone('warn')});
+      return y;
+    }
     if (note?.summary) {
       // What an agent made of the code, marked as such.
       const height = ui.wrap(note.summary, new Rect(body.x + 12, y, body.w - 12, 0), {size: SIZE.sm, measure: true, maxLines: 8});
@@ -274,8 +321,8 @@ export function openModule(app, moduleId) {
     const blocked = rpc.params.find(param => param.required && paramKind(param) === 'object'), pending = !!result?.pending;
     const action = new Rect(body.x, y + 4, body.w, 44), pinned = app.controls.pinned(current, rpc), asking = !!note?.pending;
     if (blocked) ui.button(action.cutLeft(200, 8), 'HAND TO AGENT', () => handOver(rpc), {id: `hand:${rpc.name}`, tone: 'agent', icon: 'send', size: SIZE.xs, on: true});
-    else ui.button(action.cutLeft(150, 8), pending ? 'CALLING…' : 'CALL', () => call(rpc), {id: `call:${rpc.name}`, tone: rpc.skill ? 'alt' : 'primary', icon: 'play', enabled: !pending, on: !pending});
-    if (!blocked) ui.button(action.cutLeft(44, 8), '', () => { try { app.controls.pin(current, rpc, pinned ? {} : kwargsOf(rpc)); app.toast(pinned ? `${rpc.name} is no longer in CONTROL → ACTIONS` : `${rpc.name} is now one press in CONTROL → ACTIONS, with these values`, 'ok'); } catch (error) { app.toast(`Cannot pin: ${error.message}`, 'warn'); } }, {id: `pin:${rpc.name}`, icon: 'pin', tone: 'alt', on: pinned});
+    else ui.button(action.cutLeft(150, 8), pending ? 'CALLING…' : 'CALL', () => call(rpc), {id: `call:${rpc.name}`, tone: rpc.skill ? 'alt' : 'primary', icon: 'play', enabled: !pending && (!rpc.task || /^(get|list|describe|status)(_|$)/.test(rpc.method) || app.controls.tasks.canInvoke(rpc.task, rpc.method)), on: !pending});
+    if (!blocked && !rpc.task) ui.button(action.cutLeft(44, 8), '', () => { try { app.controls.pin(current, rpc, pinned ? {} : kwargsOf(rpc)); app.toast(pinned ? `${rpc.name} is no longer in CONTROL → ACTIONS` : `${rpc.name} is now one press in CONTROL → ACTIONS, with these values`, 'ok'); } catch (error) { app.toast(`Cannot pin: ${error.message}`, 'warn'); } }, {id: `pin:${rpc.name}`, icon: 'pin', tone: 'alt', on: pinned});
     ui.button(action.cutLeft(84, 8), 'CODE', () => { state.code[rpc.name] = !state.code[rpc.name]; if (state.code[rpc.name]) sourceOf(rpc); }, {id: `code:${rpc.name}`, size: SIZE.xs, tone: 'muted', on: !!state.code[rpc.name]});
     ui.button(action.cutLeft(Math.min(action.w, 150), 0), asking ? 'READING…' : note?.summary ? 'ASK AGAIN' : 'EXPLAIN', () => explain(rpc), {id: `ask:${rpc.name}`, size: SIZE.xs, tone: 'agent', icon: 'agent', enabled: !asking});
     y += 56;
@@ -364,7 +411,7 @@ export function openModule(app, moduleId) {
   }
 
   const panel = app.panel({
-    id, title: words(module()?.name || moduleId), tag: moduleId, width: 0.44, height: app.dock.sideHeight(0.64), glyph: 'module',
+    id, title: taskName ? `${words(taskName)} commands` : words(module()?.name || moduleId), tag: moduleId, width: 0.44, height: app.dock.sideHeight(0.64), glyph: 'module',
     onClose: () => app.dock.close(id),
     draw(ui, content) {
       const current = module();
@@ -383,7 +430,14 @@ export function openModule(app, moduleId) {
       ui.scroll(content, state.tab, inner => state.tab === 'rpcs' ? drawRpcs(ui, inner, current) : drawStreams(ui, inner, current));
     },
   });
-  for (const type of ['modules', 'rates', 'stats']) app.blueprint.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});
+  app.blueprint.addEventListener('modules', () => { state.choices = {}; panel.invalidate(); }, {signal: panel.signal});
+  for (const type of ['rates', 'stats']) app.blueprint.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});
+  app.controls.addEventListener('change', () => panel.invalidate(), {signal: panel.signal});
+  if (app.controls.tasks.providers.some(provider => provider.id === moduleId)) {
+    const timer = setInterval(() => app.controls.tasks.refresh(), 1500);
+    panel.signal.addEventListener('abort', () => clearInterval(timer), {once: true});
+    void app.controls.tasks.refresh();
+  }
   app.layers.addEventListener('change', () => panel.invalidate(), {signal: panel.signal});
   app.dock.open(panel, 'right');
   app.select(moduleId);

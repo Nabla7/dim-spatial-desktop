@@ -142,6 +142,13 @@ export class Diagnostics extends EventTarget {
       teleop: xr ? {
         armed: controls.armed, enabled: xr.enabled, busy: xr.busy, startupStage: xr.startupStage, mode: xr.mode, error: xr.error,
         trace: xr.trace ?? null, lastStop: xr.lastStop ?? null,
+        bodyTracking: xr.bodyTracking ?? null,
+        enabledFeatures: [...(app.xr.session?.enabledFeatures ?? [])],
+        requestedFeatures: app.xr.requestedFeatures ?? [],
+        sessionMode: app.xr.mode ?? null,
+        sessionRequest: app.xr.lastSessionRequest ?? null,
+        xrFrameApiExposed: !!globalThis.XRFrame?.prototype,
+        bodyApiExposed: !!globalThis.XRFrame?.prototype && 'body' in globalThis.XRFrame.prototype,
         lease: fields(controls.lease, ['status', 'reason']),
         sessionVisibility: app.xr.session?.visibilityState ?? null,
         frameAgeMs: Number.isFinite(xr.lastFrame) ? Math.max(0, now - xr.lastFrame) : null,

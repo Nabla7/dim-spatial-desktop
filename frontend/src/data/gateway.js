@@ -66,7 +66,7 @@ export const gateway = {
   stats: () => request('../../gateways/dimos/active/stats'),
   log: (after, level = 'info') => request(`../../gateways/dimos/active/log?limit=200&level=${segment(level)}${after == null ? '' : `&after=${after}`}`),
   // A direct call on a module instance. Only ever from a user's press: this is what a button does.
-  callRpc: (id, name, kwargs = {}) => request(`../../gateways/dimos/active/modules/${segment(id)}/rpcs/${segment(name)}`, {method: 'POST', body: {kwargs}, timeout: 120000}),
+  callRpc: (id, name, kwargs = {}, {timeout = 120000} = {}) => request(`../../gateways/dimos/active/modules/${segment(id)}/rpcs/${segment(name)}`, {method: 'POST', body: {kwargs}, timeout}),
   restartModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/restart`, {method: 'POST', body: {}, timeout: 60000}),
   stopModule: id => request(`../../gateways/dimos/active/modules/${segment(id)}/stop`, {method: 'POST', body: {}, timeout: 60000}),
   stop: () => request('../../gateways/dimos/active/stop', {method: 'POST', body: {}, timeout: 30000}),

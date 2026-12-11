@@ -17,3 +17,14 @@ test('legacy model providers retain their own request stream', () => {
 test('unrelated file streams do not borrow another provider', () => {
   assert.equal(modelRequest({module: () => ({streams: []})}, {writers: ['recorder']}), null);
 });
+
+test('view follows an articulated parent instead of its camera, gripper or room', async () => {
+  const {rootModel} = await import('../frontend/src/data/hardware-models.js');
+  const model = name => ({kind: 'robot', visible: true, topic: {writers: [name]}, rootFrame: () => name, position: () => ({x: 0, y: 0, z: 0})});
+  const [camera, hand, room, body] = ['camera', 'hand', 'room', 'body'].map(model);
+  const blueprint = {module: name => ({streams: ['body', 'hand'].includes(name) ? [{direction: 'out', type: 'sensor_msgs.JointState'}] : []})};
+  const tf = {frames: new Map([['camera', {parent: 'body'}], ['hand', {parent: 'wrist'}], ['wrist', {parent: 'body'}], ['body', {parent: 'room'}]])};
+  assert.equal(rootModel([camera, hand, room, body], blueprint, tf), body);
+  body.visible = false;
+  assert.equal(rootModel([camera, hand, room, body], blueprint, tf), hand);
+});

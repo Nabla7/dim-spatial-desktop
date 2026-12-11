@@ -7,6 +7,7 @@ export class XRManager extends EventTarget {
   constructor(app) {
     super();
     this.app = app; this.modes = []; this.presenting = false; this.mode = null; this.needsPlacement = false;
+    this.requireBodyTracking = false; this.entering = false; this.lastSessionRequest = null;
     this.reason = !window.isSecureContext ? 'WebXR needs HTTPS (or localhost)' : !navigator.xr ? 'this browser has no WebXR' : '';
     this.detect();
   }
@@ -25,9 +26,31 @@ export class XRManager extends EventTarget {
 
   async enter(mode) {
     const {renderer} = this.app;
-    if (this.presenting) return;
+    if (this.presenting || this.entering) return;
+    this.entering = true;
+    let session = null, stage = 'request-session';
+    const requiredFeatures = ['local-floor'], optionalFeatures = ['hand-tracking'];
+    if (this.requireBodyTracking) {
+      requiredFeatures.push('body-tracking');
+      optionalFeatures.push('bounded-floor');
+    } else optionalFeatures.push('body-tracking');
+    this.requestedFeatures = [...requiredFeatures, ...optionalFeatures];
+    const request = this.lastSessionRequest = {
+      at: Date.now(), mode, requiredFeatures, optionalFeatures, state: 'requesting', enabledFeatures: [], error: null,
+    };
+    this.dispatchEvent(new Event('change'));
     try {
-      const session = await navigator.xr.requestSession(mode, {requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking']});
+      // Features cannot be added to an existing session. The running blueprint
+      // can be discovered (or changed) after entering XR, so request both input
+      // capabilities now. The operator can require body tracking for sessions
+      // that depend on it; a failed requirement must not fall back silently.
+      session = await navigator.xr.requestSession(mode, {requiredFeatures, optionalFeatures});
+      request.enabledFeatures = [...(session.enabledFeatures ?? [])];
+      stage = 'verify-features';
+      if (requiredFeatures.includes('body-tracking') && session.enabledFeatures && !request.enabledFeatures.includes('body-tracking')) {
+        throw new Error('The browser accepted the XR session without the required body-tracking feature.');
+      }
+      stage = 'renderer-setup';
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(session);
       this.session = session; this.mode = mode; this.presenting = true; this.needsPlacement = true;
@@ -35,13 +58,25 @@ export class XRManager extends EventTarget {
       this.passthrough = session.environmentBlendMode && session.environmentBlendMode !== 'opaque';
       this.app.onSessionStart(session);
       session.addEventListener('end', () => {
+        request.state = 'ended';
         this.presenting = false; this.session = null; this.mode = null; this.passthrough = false;
         this.app.onSessionEnd();
         this.dispatchEvent(new Event('change'));
       });
+      request.state = 'active';
       this.dispatchEvent(new Event('change'));
     } catch (error) {
-      this.app.toast(`Cannot enter XR: ${error.message}`, 'danger');
+      request.state = 'failed';
+      request.error = {stage, name: error.name || 'Error', message: error.message || String(error)};
+      // Renderer/setup failures must not leave an unowned immersive session.
+      if (session) {
+        try { await session.end(); } catch { /* original failure remains the diagnostic */ }
+        this.session = null; this.mode = null; this.presenting = false; this.passthrough = false;
+      }
+      this.app.toast(`Cannot enter XR: ${request.error.name}: ${request.error.message}`, 'danger');
+    } finally {
+      this.entering = false;
+      this.dispatchEvent(new Event('change'));
     }
   }
 

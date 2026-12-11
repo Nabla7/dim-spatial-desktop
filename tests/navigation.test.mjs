@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Controls} from '../frontend/src/data/controls.js';
-import {navigationFrame} from '../frontend/src/data/navigation.js';
+import {navigationFrame, navigationTargets} from '../frontend/src/data/navigation.js';
 
 const stream = (name, topic, type = 'geometry_msgs.PointStamped', direction = 'in') => ({name, topic, key: topic, type, direction});
 function setup(t) {
@@ -77,4 +77,36 @@ test('STOP and frame changes invalidate a floor click waiting for its lease', as
     invalidate(); grant({release: async () => {}, onLost() {}}); await taking;
     assert.equal(sent.length, 0);
   }
+});
+
+test('a planner goal uses its map tree despite a larger disconnected truth tree', t => {
+  const {controls, app, sent} = setup(t);
+  app.blueprint.modules[0].streams.push(stream('local_map', '/mapped/cloud', 'sensor_msgs.PointCloud2'));
+  app.layers.tf = {root: 'truth', rootOf: frame => frame === 'mapped-tile' ? 'estimate' : frame};
+  app.layers.layers.set('truth', {visible: true, kind: 'cloud', frameId: 'truth', topic: {key: '/truth/cloud'}});
+  app.layers.layers.set('map', {visible: true, kind: 'cloud', frameId: 'mapped-tile', topic: {key: '/mapped/cloud'}});
+  controls.discover(); controls.arm(true); click(controls, controls.goals[1]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].value.header.frame_id, 'estimate');
+  assert.deepEqual(sent[0].value.pose.position, point);
+  app.layers.layers.get('map').visible = false;
+  click(controls, controls.goals[1]);
+  assert.equal(sent.length, 1); // Never relabel a goal in the unrelated truth frame.
+});
+
+test('unlinked visible maps in disconnected trees are ambiguous', () => {
+  const layers = {tf: {root: 'large-tree', rootOf: frame => frame}, layers: new Map([
+    ['a', {visible: true, kind: 'cloud', frameId: 'a'}],
+    ['b', {visible: true, kind: 'grid', frameId: 'b'}],
+  ])};
+  assert.equal(navigationFrame(layers), null);
+});
+
+test('an operator click finds the map through its goal relay', () => {
+  const modules = [
+    {streams: [stream('clicked_point', '/click'), stream('goal', '/target', 'geometry_msgs.PoseStamped', 'out')]},
+    {streams: [stream('goal', '/target', 'geometry_msgs.PoseStamped'), stream('local_map', '/terrain', 'sensor_msgs.PointCloud2')]},
+  ];
+  const [target] = navigationTargets([{key: '/click', topic: '/click', type: 'geometry_msgs.PointStamped', ports: ['clicked_point'], writers: []}], modules);
+  assert.deepEqual(target.mapKeys, ['/terrain']);
 });

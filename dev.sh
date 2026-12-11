@@ -16,7 +16,7 @@ desktop="${DIMOS_DESKTOP_URL:-http://127.0.0.1:5555}"
 [ -d "$install" ] || { echo "$app is not installed: dimos-desktop install $here --name $app --ref main"; exit 1; }
 
 restart() {
-  cp "$here/dimos.yaml" "$install/dimos.yaml"
+  if [ "$here" != "$install" ]; then cp "$here/dimos.yaml" "$install/dimos.yaml"; fi
   pkill -f "$here/server/main.ts" 2>/dev/null || true
   curl -fsS -X POST "$desktop/gateways/desktop/management/apps/$app/reload" >/dev/null && echo "restarted $app"
 }

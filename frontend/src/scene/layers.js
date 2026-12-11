@@ -3,7 +3,7 @@
 // only while it is shown, so a hidden camera or cloud costs no bandwidth.
 import * as THREE from 'three';
 import {TfTree} from './tf.js';
-import {modelRequest} from '../data/hardware-models.js';
+import {modelRequest, rootModel} from '../data/hardware-models.js';
 import {Feeds} from './feeds.js';
 import {CloudLayer} from './viz/cloud.js';
 import {RgbdLayer, CameraLayer} from './viz/rgbd.js';
@@ -117,7 +117,7 @@ export class Layers extends EventTarget {
     const box = new THREE.Box3(), robot = this.robotPosition();
     // The lowest link is a wheel's or a foot's centre: the floor is a little under it.
     if (robot) {
-      const model = [...this.layers.values()].find(layer => layer.kind === 'robot' && layer.visible && layer.position?.());
+      const model = this.robotModel();
       const bounds = model?.bounds?.(), size = bounds?.getSize(new THREE.Vector3());
       // Frame the measured model, including its height, rather than giving every
       // robot five metres of empty table. Keep the floor at the lowest link.
@@ -138,20 +138,22 @@ export class Layers extends EventTarget {
   }
 
   robotRoot() {
-    for (const layer of this.layers.values()) if (layer.kind === 'robot' && layer.visible) { const root = layer.rootFrame(); if (root) return root; }
-    return null;
+    return this.robotModel()?.rootFrame() || null;
   }
+
+  robotModel() { return rootModel([...this.layers.values()], this.app.blueprint, this.tf); }
 
   setFollow(on) { this.autoFollow = false; this.follow = on ? this.robotRoot() : null; this.emit(); }
 
   robotPosition() {
-    for (const layer of this.layers.values()) if (layer.kind === 'robot' && layer.visible) { const position = layer.position?.(); if (position) return position; }
-    return null;
+    return this.robotModel()?.position() || null;
   }
 
   update(dt, now) {
     this.feeds.setInteractive(!!this.app.controls?.armed);
     for (const layer of this.layers.values()) if (layer.visible) layer.update(now, dt);
+    const root = this.robotRoot();
+    if (this.autoFollow && root && root !== this.follow) { this.follow = root; this.framed = false; this.emit(); }
     // The first framing waits a moment for data, and for the robot's pose when there is a robot to wait for.
     if (!this.framed && this.layers.size) {
       const waited = now - (this.firstData || (this.firstData = now)), robot = [...this.layers.values()].some(layer => layer.kind === 'robot' && layer.visible);
