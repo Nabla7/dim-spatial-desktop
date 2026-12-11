@@ -5,6 +5,14 @@ export function rate(previous, current, seconds) {
   return Number.isFinite(previous) && Number.isFinite(current) && current >= previous && seconds > 0 ? (current - previous) / seconds : null;
 }
 
+// Record the document actually running, without URL paths, queries or credentials.
+export function browserContext(context = globalThis) {
+  return {origin: context.location?.origin ?? null,
+    secure: context.isSecureContext === true,
+    embedded: context.window ? context.window.top !== context.window : null,
+    xrApi: !!context.navigator?.xr};
+}
+
 const fields = (value, names) => Object.fromEntries(names.filter(name => value?.[name] !== undefined).map(name => [name, value[name]]));
 const percentile = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * fraction))] : null;
 
@@ -137,6 +145,7 @@ export class Diagnostics extends EventTarget {
     const intervals = this.intervals.splice(0), elapsed = intervals.reduce((sum, value) => sum + value, 0);
     const controls = app.controls, xr = controls?.xr;
     return {clientId: this.id, at: Date.now(), userAgent: navigator.userAgent, immersive: !!app.xr.presenting,
+      page: {...browserContext(), xrModes: [...(app.xr.modes ?? [])], xrReason: app.xr.reason ?? null},
       collector: {version: 'r1diag1', rtc: this.rtcStatus, previousUpload: this.uploadStatus ?? null},
       visibility: document.visibilityState, runId: app.blueprint.runId, connection: app.bus.state,
       teleop: xr ? {
