@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var desktopLoadID = UUID()
     @State private var navigationError = ""
     @State private var pageStatus = ""
+    @State private var requestedInitialTracking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -52,7 +53,9 @@ struct ContentView: View {
                     }
                 }.frame(width: 320)
                 if let desktopURL {
-                    WebViewHost(url: desktopURL, tracker: appModel.tracker, reportPage: { pageStatus = $0 }) { navigationError = $0 }
+                    WebViewHost(url: desktopURL, tracker: appModel.tracker,
+                                requestTracking: { appModel.requestTracking($0) },
+                                reportPage: { pageStatus = $0 }) { navigationError = $0 }
                         .id(desktopLoadID)
                 } else {
                     ContentUnavailableView("Open your Desktop", systemImage: "network",
@@ -63,6 +66,10 @@ struct ContentView: View {
         .padding(20)
         .onAppear {
             if desktopURL == nil && !desktopAddress.isEmpty { loadDesktop() }
+            if !requestedInitialTracking {
+                requestedInitialTracking = true
+                appModel.requestTracking(true)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {

@@ -6,16 +6,18 @@ import Security
 struct WebViewHost: UIViewRepresentable {
     let url: URL
     let tracker: AccessoryTracker
+    let requestTracking: (Bool) -> Void
     let reportPage: (String) -> Void
     let reportError: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(reportPage: reportPage, reportError: reportError) }
+    func makeCoordinator() -> Coordinator { Coordinator(tracker: tracker, requestTracking: requestTracking, reportPage: reportPage, reportError: reportError) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // Capability announcement only. It grants no command rights and contains no poses.
         configuration.userContentController.addUserScript(WKUserScript(
             source: "window.dimosNativeHost = 2;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.userContentController.add(context.coordinator, name: "dimosNativeTracking")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isInspectable = true
@@ -35,18 +37,39 @@ struct WebViewHost: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.stopLoading()
         webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "dimosNativeTracking")
         coordinator.webView = nil
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var loadedURL: URL?
         var inFlight = false
         var tlsFailure: String?
+        weak var tracker: AccessoryTracker?
+        let requestTracking: (Bool) -> Void
+        var bridgeReport: [String: Any] = [:]
+        var lastBridgeReport: TimeInterval = 0
         let reportPage: (String) -> Void
         let reportError: (String) -> Void
-        init(reportPage: @escaping (String) -> Void, reportError: @escaping (String) -> Void) {
+        init(tracker: AccessoryTracker, requestTracking: @escaping (Bool) -> Void,
+             reportPage: @escaping (String) -> Void, reportError: @escaping (String) -> Void) {
+            self.tracker = tracker; self.requestTracking = requestTracking
             self.reportPage = reportPage; self.reportError = reportError
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            let origin = message.frameInfo.securityOrigin
+            guard message.webView === webView, let expectedURL = loadedURL, let expected = DesktopOrigin(expectedURL),
+                  DesktopOrigin(scheme: origin.protocol, host: origin.host, port: origin.port == 0 ? nil : origin.port) == expected,
+                  let sender = message.frameInfo.request.url,
+                  sender.path == "/apps/dim-spatial-desktop" || sender.path.hasPrefix("/apps/dim-spatial-desktop/"),
+                  let body = message.body as? [String: Any], let action = body["action"] as? String,
+                  ["start", "stop"].contains(action) else { return }
+            bridgeReport["request"] = action
+            bridgeReport["requestedAt"] = Date().timeIntervalSince1970
+            saveBridge(force: true)
+            requestTracking(action == "start")
         }
 
         func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
@@ -68,15 +91,26 @@ struct WebViewHost: UIViewRepresentable {
         }
 
         func send(_ snapshot: [String: Any]) {
-            guard !inFlight, let webView, let actual = webView.url, let expected = loadedURL,
-                  actual.scheme == expected.scheme, actual.host == expected.host, actual.port == expected.port else { return }
+            guard !inFlight, let webView, let actual = webView.url, let expected = loadedURL else { return }
+            bridgeReport["actualHost"] = actual.host
+            bridgeReport["expectedHost"] = expected.host
+            bridgeReport["sequence"] = snapshot["sequence"]
+            bridgeReport["tracking"] = snapshot["active"]
+            bridgeReport["status"] = snapshot["status"]
+            bridgeReport["controllers"] = (snapshot["controllers"] as? [Any])?.count ?? 0
+            bridgeReport["headTracked"] = !((snapshot["head"] as? [String: Any])?.isEmpty ?? true)
+            bridgeReport["connectedDevices"] = snapshot["connectedDevices"]
+            guard let expectedOrigin = DesktopOrigin(expected), DesktopOrigin(actual) == expectedOrigin else {
+                bridgeReport["state"] = "blocked_origin"; saveBridge(); return
+            }
             inFlight = true
             // Typed arguments avoid interpolating native strings into JavaScript source.
             Task { [weak self, weak webView] in
                 defer { self?.inFlight = false }
                 guard let webView else { return }
                 do {
-                    _ = try await webView.callAsyncJavaScript("""
+                    let result = try await webView.callAsyncJavaScript("""
+                        const recipients = [];
                         function deliver(target) {
                             try {
                                 if (target.location.origin !== location.origin) return;
@@ -85,13 +119,21 @@ struct WebViewHost: UIViewRepresentable {
                                         bridgeAgeMs: Date.now() - snapshot.capturedAtMs};
                                     target.dimosNativeInput = sample;
                                     target.dispatchEvent(new target.CustomEvent('dimos-native-input', {detail: sample}));
+                                    recipients.push(target.spatial?.nativeInput?.diagnostics ?? {state: 'page_initializing'});
                                 }
                                 for (let i = 0; i < target.frames.length; i++) deliver(target.frames[i]);
                             } catch (_) { /* A different-origin frame is not an input recipient. */ }
                         }
                         deliver(window);
+                        return {recipients};
                         """, arguments: ["snapshot": snapshot], in: nil, contentWorld: .page)
-                } catch { self?.reportError("Native bridge: \(error.localizedDescription)") }
+                    self?.bridgeReport["state"] = "delivered"
+                    self?.bridgeReport["result"] = result
+                    self?.saveBridge(force: (snapshot["active"] as? Bool) != true)
+                } catch {
+                    self?.bridgeReport["state"] = "error"; self?.bridgeReport["error"] = error.localizedDescription
+                    self?.saveBridge(); self?.reportError("Native bridge: \(error.localizedDescription)")
+                }
                 }
         }
 
@@ -104,6 +146,7 @@ struct WebViewHost: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             reportError("")
+            tracker?.publishSnapshot()
             Task { [weak self, weak webView] in
                 guard let self, let webView else { return }
                 do {
@@ -132,6 +175,17 @@ struct WebViewHost: UIViewRepresentable {
                let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try? data.write(to: folder.appendingPathComponent("browser-status.json"), options: .atomic)
+            }
+        }
+
+        private func saveBridge(force: Bool = false) {
+            let now = Date().timeIntervalSince1970
+            guard force || now - lastBridgeReport >= 1 else { return }
+            lastBridgeReport = now; bridgeReport["at"] = now
+            if let data = try? JSONSerialization.data(withJSONObject: bridgeReport, options: [.sortedKeys]),
+               let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? data.write(to: folder.appendingPathComponent("native-input-status.json"), options: .atomic)
             }
         }
     }

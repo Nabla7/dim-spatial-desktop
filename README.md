@@ -15,7 +15,7 @@ native input acquisition with an immersive Three.js renderer.
 
 1. Open `dimos-vr` on the paired physical Vision Pro. Both PSVR2 controllers must be on
    and paired in headset Bluetooth settings.
-2. Press **Start controller tracking**, allow tracking, and check that both cards have
+2. Native tracking starts when the app opens. Allow tracking and check that both cards have
    changing positions. WorldTrackingProvider supplies the head; AccessoryTrackingProvider
    supplies the named controller grips.
 3. Open `https://Pims-MacBook-Pro-3.local:5443/apps/dim-spatial-desktop/` on the current
@@ -117,3 +117,26 @@ References: [Apple accessory sample](https://developer.apple.com/documentation/a
 [spatial controllers](https://developer.apple.com/documentation/gamecontroller/discovering-and-tracking-spatial-game-controllers-and-styli),
 [coordinate conversion](https://developer.apple.com/documentation/realitykit/transforming-entities-between-realitykit-coordinate-spaces),
 [WebKit upstream change](https://github.com/WebKit/WebKit/commit/6ddb5b994fb0e3f876780964a514517e5f056224).
+
+## Detection repair, 19:35
+
+The original bridge incorrectly compared URL host spelling. Device preferences contained
+`Pims-MacBook-Pro-3.local`; the actual WKWebView URL contained lowercase
+`pims-macbook-pro-3.local`. This blocked every snapshot before JavaScript. The new
+DesktopOrigin helper normalizes host/scheme and effective default ports while retaining
+same-origin protection. `tests/test_origin.swift` reproduces the old rejection and checks
+that changed hosts, schemes and ports still fail. TLS certificate validation is unchanged.
+
+The native app now opens its tracking space at launch; acquiring tracking never arms or
+enables robot controls. Spatial Desktop's existing canvas offers Connect Headset / Start
+Native Tracking via a WKScriptMessageHandler restricted to the loaded origin and app path.
+Both UI paths use the same native tracking action. Head tracking starts independently of
+controller discovery. Stop, background and dismissal retain their existing teardown.
+
+A bounded native-input-status.json records actual/expected hosts, delivery, ARKit status,
+controller inventory and head readiness, without storing pose trajectories. On-device and
+frontend reports now both confirm headTracked=true, sequence increasing, state=delivered.
+The raw GameController.controllers() inventory is empty, as is the spatial-controller list.
+Physical controller acquisition/button mapping and actuator response remain pending; do
+not call them verified. The user was asked whether both Sense controllers show Connected
+in Vision Pro Bluetooth. The sim remained in live control/walk with no fault at this check.

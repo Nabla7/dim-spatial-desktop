@@ -19,4 +19,11 @@ class AppModel {
         case open
     }
     var immersiveSpaceState = ImmersiveSpaceState.closed
+    var trackingRequested = false
+    var trackingRequestID = UUID()
+
+    func requestTracking(_ enabled: Bool) {
+        trackingRequested = enabled
+        trackingRequestID = UUID()
+    }
 }

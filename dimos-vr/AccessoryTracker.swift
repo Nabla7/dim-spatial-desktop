@@ -59,6 +59,7 @@ final class AccessoryTracker {
         guard !enabled else { return }
         guard AccessoryTrackingProvider.isSupported else {
             status = "Accessory tracking is unavailable here. Run on a physical Vision Pro with visionOS 26+."
+            publishSnapshot()
             return
         }
         enabled = true
@@ -92,6 +93,8 @@ final class AccessoryTracker {
         publishSnapshot()
     }
 
+    func refreshConnections() { reconfigure() }
+
     private func reconfigure() {
         guard enabled else { return }
         generation += 1
@@ -102,7 +105,6 @@ final class AccessoryTracker {
         devices.removeAll(); latest.removeAll(); counts.removeAll(); controllers.removeAll()
         let connected = GCController.controllers().filter { $0.productCategory == GCProductCategorySpatialController }
         status = connected.isEmpty ? "No spatial controllers connected. Pair both PSVR2 Sense controllers in Settings → Bluetooth." : "Requesting accessory tracking…"
-        guard !connected.isEmpty else { return }
         let activeSession = session
         eventTask = Task { [weak self] in
             for await event in activeSession.events {
@@ -113,7 +115,9 @@ final class AccessoryTracker {
                     self.invalidatePoses("Permission denied")
                 case .dataProviderStateChanged(_, let state, let error):
                     if let error { self.status = "ARKit: \(error.localizedDescription)" }
-                    else { self.status = "Accessory provider: \(state)" }
+                    else if state == .running && connected.isEmpty {
+                        self.status = "Headset tracking active. Wake or pair both Sense controllers in Bluetooth."
+                    } else { self.status = "Native tracking: \(state)" }
                     if state != .running { self.invalidatePoses("Provider: \(state)") }
                 default: break
                 }
@@ -132,11 +136,17 @@ final class AccessoryTracker {
                         id: accessory.id, name: accessory.name, side: accessory.inherentChirality.description,
                         locations: accessory.locations.map(\.rawValue))
                 }
-                let provider = AccessoryTrackingProvider(accessories: accessories)
+                let provider = accessories.isEmpty ? nil : AccessoryTrackingProvider(accessories: accessories)
                 let world = WorldTrackingProvider()
                 self.world = world
-                try await activeSession.run([provider, world])
+                var providers: [any DataProvider] = [world]
+                if let provider { providers.append(provider) }
+                try await activeSession.run(providers)
                 guard self.generation == current, !Task.isCancelled else { return }
+                guard let provider else {
+                    self.status = "Headset tracking started. No spatial controllers connected; check the Sense controllers in Bluetooth."
+                    return
+                }
                 self.status = "Tracking \(accessories.count) controllers. Move each hand and press its controls."
                 for await update in provider.anchorUpdates {
                     guard self.generation == current, !Task.isCancelled else { return }
@@ -184,7 +194,7 @@ final class AccessoryTracker {
         }
     }
 
-    private func publishSnapshot() {
+    func publishSnapshot() {
         let now = CACurrentMediaTime()
         var frames: [[String: Any]] = []
         for (id, device) in devices {
@@ -235,7 +245,8 @@ final class AccessoryTracker {
         onSnapshot?([
             "version": 2, "active": enabled, "sessionID": "\(bridgeID)-\(generation)", "sequence": sequence,
             "coordinateSpace": "arkit-immersive", "poseLocation": "grip", "capturedAtMs": Date().timeIntervalSince1970 * 1000,
-            "head": head, "controllers": frames
+            "head": head, "controllers": frames, "status": status,
+            "connectedDevices": GCController.controllers().map { ["name": $0.vendorName ?? "Unknown", "category": $0.productCategory] }
         ])
     }
 
