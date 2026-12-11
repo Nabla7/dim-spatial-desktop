@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {Diagnostics, rate} from '../frontend/src/data/diagnostics.js';
+import {Diagnostics, rate, browserContext} from '../frontend/src/data/diagnostics.js';
+
+test('browser diagnostics distinguish HTTPS from a secure context and WebXR support', () => {
+  const top = {}; top.top = top;
+  const context = {location: {origin: 'https://desktop.example', pathname: '/private', search: '?token=private'},
+    window: top, isSecureContext: false, navigator: {}};
+  assert.deepEqual(browserContext(context), {origin: 'https://desktop.example', secure: false, embedded: false, xrApi: false});
+  assert.deepEqual(browserContext({...context, isSecureContext: true, navigator: {xr: {}}}),
+    {origin: 'https://desktop.example', secure: true, embedded: false, xrApi: true});
+  assert.equal(browserContext({...context, window: {top}}).embedded, true);
+});
 
 test('viewer diagnostics can start over HTTP without crypto.randomUUID', t => {
   t.mock.getter(globalThis, 'crypto', () => ({getRandomValues: webcrypto.getRandomValues.bind(webcrypto)}));
