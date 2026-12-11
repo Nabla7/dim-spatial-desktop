@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
 import {Diagnostics, rate} from '../frontend/src/data/diagnostics.js';
+
+test('viewer diagnostics can start over HTTP without crypto.randomUUID', t => {
+  t.mock.getter(globalThis, 'crypto', () => ({getRandomValues: webcrypto.getRandomValues.bind(webcrypto)}));
+  const previous = globalThis.addEventListener;
+  globalThis.addEventListener = () => {};
+  t.after(() => {
+    if (previous === undefined) delete globalThis.addEventListener;
+    else globalThis.addEventListener = previous;
+  });
+  const diagnostics = new Diagnostics({});
+  t.after(() => diagnostics.stop());
+  assert.match(diagnostics.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
 
 test('rates distinguish unsupported counters, reconnects, and an actual stalled stream', () => {
   assert.equal(rate(undefined, 60, 2), null);
