@@ -9,3 +9,5 @@ deno bundle --no-config --platform browser --external three --lock=tools/point-r
 ```
 
 Commit the bundle when updating the pinned dependency. The normal Nix app build includes it without network imports at runtime. Do not edit generated shader code. Spatial's coordinate/clipping adapter is `frontend/src/scene/viz/cloud-material.js`; it keeps the grid and height palette in robot coordinates while the table is scaled or rotated in desktop/XR views.
+
+`graph.js` bundles the unmodified graph layouts and edge routing from **DimensionalOS/dimos-react v0.3.23**, also used by Desktop's BlueprintGraph. Spatial draws the resulting geometry through its existing XR canvas controls; React/DOM is not included. `tools/graph.lock` pins the source hashes. Regenerate with `deno bundle --no-config --platform browser --lock=tools/graph.lock --frozen tools/graph.ts -o frontend/vendor/dimos-react/graph.js`.

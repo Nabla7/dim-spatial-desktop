@@ -1,93 +1,209 @@
-// Load: what each process of the run costs (dtop's numbers, through the gateway) and what each topic carries.
+// Runtime observability in the existing desktop/XR panel. Read-only and bounded; no module RPC polling.
 import {SIZE} from '../ui/holo.js';
 import {Rect} from '../ui/rect.js';
-import {bytes, hz, words} from '../util.js';
+import {bytes as formatBytes} from '../util.js';
+import {gateway} from '../data/gateway.js';
+import {number, finite, findings, cameraFinding, foldLogs} from '../data/stats-model.js';
+import {drawStatsGraph} from './stats-graph.js';
+import {openModule} from './module.js';
+
+const KEEP = 90;
+const bytes = (value, suffix = '') => finite(value) ? value === 0 ? `0 B${suffix}` : formatBytes(value, suffix) : '—';
+const text = (ui, value, x, y, max, tone = 'muted', size = SIZE.xs) => ui.text(value, x, y, {size, family: 'mono', color: ui.tone(tone), max});
+const time = value => new Date(value).toLocaleTimeString();
+const metric = (ui, r, label, value, note, tone = 'primary') => {
+  ui.chamfer(r, 8); ui.ctx.fillStyle = ui.tone('primary', .05); ui.ctx.fill();
+  text(ui, label, r.x + 12, r.y + 17, r.w - 24);
+  text(ui, value, r.x + 12, r.y + 46, r.w - 24, tone, SIZE.lg || 24);
+  text(ui, note, r.x + 12, r.y + 73, r.w - 24);
+};
 
 export function openStats(app) {
   const id = 'stats';
   if (app.dock.has(id)) { app.dock.close(id); return; }
-  const state = {tab: 'processes'};
   const blueprint = app.blueprint;
-
-  function drawProcesses(ui, inner) {
-    const stats = blueprint.stats;
-    if (!stats) { ui.empty(new Rect(inner.x, inner.y, inner.w, 200), 'No process stats yet.', 'A run started outside Desktop needs --dtop.'); return 200; }
-    const rows = [];
+  const state = {tab: 'overview', history: [], frozen: null, logs: [], offset: null, run: blueprint.runId, logError: null, stopped: false, graph: {}};
+  function capture() {
+    const clients = app.diagnostics.clients.map(c => ({clientId: c.clientId, at: c.at, ageMs: c.ageMs, stale: c.stale, userAgent: c.userAgent,
+      visibility: c.visibility, immersive: c.immersive, connection: c.connection, display: c.display, link: c.link, cameras: c.cameras, streams: c.streams, collector: c.collector}));
+    const value = structuredClone({at: Date.now(), runId: blueprint.runId, name: blueprint.name, running: blueprint.running,
+      modules: blueprint.modules.map(m => ({id: m.id, name: m.name})), topics: [...blueprint.topics.values()], stats: blueprint.stats,
+      statsError: blueprint.statsError, ratesError: blueprint.ratesError, ratesUp: blueprint.ratesUp, clients, logs: foldLogs(state.logs), logError: state.logError});
+    state.history.push(value); if (state.history.length > KEEP) state.history.shift();
+    panel.invalidate();
+  }
+  async function poll() {
+    while (!state.stopped) {
+      if (state.run !== blueprint.runId) { state.run = blueprint.runId; state.logs = []; state.offset = null; state.history = []; state.frozen = null; state.graph = {}; }
+      if (blueprint.running) try {
+        const run = blueprint.runId, page = await gateway.log(state.offset, 'warning');
+        if (run === blueprint.runId && !state.stopped) {
+          state.logs.push(...(page.records || []).map(({timestamp, level, logger, event}) => ({timestamp, level, logger, event})));
+          state.logs = state.logs.slice(-300); state.offset = page.offset ?? state.offset; state.logError = null;
+        }
+      } catch (error) { state.logError = error.message; }
+      if (state.stopped) return;
+      capture();
+      await new Promise(resolve => setTimeout(resolve, document.hidden ? 5000 : 2000));
+    }
+  }
+  function exportEvidence() {
+    const report = {schema: 'spatial-stats/1', exportedAt: new Date().toISOString(), selected: state.frozen || state.history.at(-1), history: state.history,
+      limitations: ['Topic rates are observer measurements, not subscriber queue depth.', 'Process CPU uses one core = 100%; host CPU is normalized across cores.', 'GPU availability and CPU placement depend on OS support.', 'Logs contain run warnings/errors, not the OS unified log.']};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: 'application/json'}));
+    const link = document.createElement('a'); link.href = url; link.download = `spatial-stats-${new Date().toISOString().replaceAll(':', '-')}.json`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    app.toast?.('Diagnostics exported: selected sample and bounded history.', 'info');
+  }
+  function drawOverview(ui, inner, s) {
+    let y = inner.y;
+    const host = s.stats?.coordinator?.system, current = s.clients.find(c => c.clientId === app.diagnostics.id) || s.clients.find(c => !c.stale && c.visibility === 'visible');
+    const devices = host?.gpu?.devices || [], gpu = devices.length ? Math.max(...devices.map(d => d.utilization_percent)) : null;
+    const cards = new Rect(inner.x, y, inner.w, 92).cols(4, 8);
+    metric(ui, cards[0], 'HOST CPU', `${number(host?.cpu_percent, 0)}%`, `${host?.cpu_count ?? '—'} logical cores`);
+    metric(ui, cards[1], 'GPU BUSY', `${number(gpu, 0)}%`, host?.gpu?.source || 'Not measured', gpu >= 90 ? 'warn' : 'primary');
+    metric(ui, cards[2], 'MEMORY', host ? bytes(host.memory_used) : '—', host ? `of ${bytes(host.memory_total)}` : 'No host sample');
+    metric(ui, cards[3], 'THIS VIEW', `${number(current?.display?.fps)} fps`, current?.visibility || 'No viewer sample'); y += 108;
+    text(ui, `${s.name || 'No blueprint'} · ${s.modules.length} modules · ${s.stats?.workers?.length ?? '—'} workers`, inner.x, y + 10, inner.w, 'fg'); y += 27;
+    text(ui, `${host?.hostname || 'Host unknown'} · sample ${time(s.at)} · stats ${s.stats?.stale ? 'STALE' : s.stats?.up ? `${number(s.stats.age)} s old` : 'UNAVAILABLE'}`, inner.x, y + 10, inner.w); y += 30;
+    const issues = findings(s);
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'OBSERVATIONS', `${issues.length} signals`); y += 35;
+    if (!issues.length) { text(ui, 'No thresholds crossed in available measurements. Unmeasured paths remain unknown.', inner.x, y + 14, inner.w); y += 32; }
+    for (const issue of issues) {
+      ui.lamp(inner.x + 8, y + 14, issue.tone);
+      y += ui.wrap(issue.title, new Rect(inner.x + 25, y, inner.w - 25, 0), {size: SIZE.sm, color: ui.tone(issue.tone), maxLines: 2}) + 4;
+      y += ui.wrap(issue.detail, new Rect(inner.x + 25, y, inner.w - 25, 0), {size: SIZE.xs, color: ui.tone('muted'), maxLines: 3}) + 12;
+    }
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'RECENT WARNINGS / ERRORS'); y += 36;
+    for (const record of s.logs.slice(-4).reverse()) {
+      text(ui, `${String(record.timestamp).slice(11, 23)} UTC · ${record.level} · ×${record.count}`, inner.x, y + 12, inner.w, record.level === 'warning' ? 'warn' : 'danger'); y += 26;
+      y += ui.wrap(record.event, new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, maxLines: 3}) + 10;
+    }
+    if (!s.logs.length) { text(ui, s.logError || 'No warnings received in this observation window.', inner.x, y + 14, inner.w); y += 30; }
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'MEASUREMENT COVERAGE'); y += 36;
+    for (const note of ['Graph: actual live instances and stream wiring; no actuation from this panel.', 'Streams: gateway input → encode/send → receive/decode → display.', 'CPU placement: current core and allowed cores only where the OS exposes them.', 'Internal subscriber backlog / per-module callback time: not exported by this runtime.', 'History is collected while Stats is open. Freeze preserves a sample; Export includes the recent window.']) {
+      y += ui.wrap(note, new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('muted'), maxLines: 2}) + 10;
+    }
+    return y - inner.y;
+  }
+  function drawSystem(ui, inner, s) {
+    const host = s.stats?.coordinator?.system;
+    if (!host) { ui.empty(new Rect(inner.x, inner.y, inner.w, 180), 'Host counters unavailable.', 'Requires the resource monitor with host sampling and --dtop.'); return 180; }
+    let y = inner.y;
+    ui.heading(new Rect(inner.x, y, inner.w, 30), `${host.hostname} · ${host.platform}`, `${number(host.cpu_percent)}% total CPU`); y += 40;
+    const cores = host.cpu_per_core || [];
+    for (let i = 0; i < cores.length; i += 4) {
+      const cells = new Rect(inner.x, y, inner.w, 50).cols(4, 12);
+      cores.slice(i, i + 4).forEach((value, j) => { const r = cells[j]; text(ui, `CPU ${i + j} · ${number(value, 0)}%`, r.x, r.y + 12, r.w, value > 90 ? 'warn' : 'fg'); ui.meter(new Rect(r.x, r.y + 30, r.w, 7), value / 100); }); y += 50;
+    }
+    text(ui, `Memory ${bytes(host.memory_used)} / ${bytes(host.memory_total)} · swap ${bytes(host.swap_used)} · load ${host.load_average.map(v => number(v)).join(' / ')}`, inner.x, y + 16, inner.w); y += 42;
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'GPU', `${host.gpu?.source || 'Unavailable'} · ${number(host.gpu?.age_s)} s old`); y += 38;
+    for (const gpu of host.gpu?.devices || []) {
+      text(ui, `${gpu.name} · busy ${number(gpu.utilization_percent)}% · memory ${bytes(gpu.memory_used)}`, inner.x, y + 14, inner.w, gpu.utilization_percent > 90 ? 'warn' : 'fg'); y += 28;
+      text(ui, `Renderer ${number(gpu.renderer_percent)}% · tiler ${number(gpu.tiler_percent)}% · temperature ${number(gpu.temperature_c)}°C`, inner.x, y + 14, inner.w); y += 36;
+    }
+    if (!host.gpu?.available) { text(ui, host.gpu?.reason || 'GPU measurement unavailable.', inner.x, y + 14, inner.w); y += 34; }
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'NETWORK INTERFACES', 'Counters on runtime host'); y += 38;
+    for (const net of [...host.network || []].sort((a, b) => (b.rx_bytes_sec || 0) + (b.tx_bytes_sec || 0) - (a.rx_bytes_sec || 0) - (a.tx_bytes_sec || 0))) {
+      if (!net.up && !net.rx_bytes_sec && !net.tx_bytes_sec) continue;
+      text(ui, `${net.name} · ${net.up ? 'UP' : 'DOWN'} · ${net.speed_mbps ? `${net.speed_mbps} Mb/s link` : 'Link speed unavailable'}`, inner.x, y + 13, inner.w, 'fg');
+      text(ui, `↓ ${bytes(net.rx_bytes_sec, '/s')}  ↑ ${bytes(net.tx_bytes_sec, '/s')} · drops ${number(finite(net.rx_drops_sec) && finite(net.tx_drops_sec) ? net.rx_drops_sec + net.tx_drops_sec : null)} /s · errors ${number(finite(net.rx_errors_sec) && finite(net.tx_errors_sec) ? net.rx_errors_sec + net.tx_errors_sec : null)} /s`, inner.x, y + 36, inner.w); y += 58;
+    }
+    text(ui, 'Host interface traffic includes other applications. See Streams for this viewer’s WebRTC link.', inner.x, y + 15, inner.w); y += 35;
+    return y - inner.y;
+  }
+  function drawProcesses(ui, inner, s) {
+    if (!s.stats?.up) { ui.empty(new Rect(inner.x, inner.y, inner.w, 180), 'Process telemetry unavailable.', s.statsError || 'Run with --dtop.'); return 180; }
+    const rows = [], stats = s.stats;
     if (stats.coordinator) rows.push({name: 'Coordinator', key: 'coordinator', sample: stats.coordinator});
-    for (const worker of stats.workers || []) rows.push({name: (worker.modules || []).map(words).join(', ') || `worker ${worker.worker_id}`, key: `worker:${worker.worker_id}`, sample: worker});
-    rows.sort((a, b) => (b.sample.cpu_percent || 0) - (a.sample.cpu_percent || 0));
+    for (const w of stats.workers || []) rows.push({name: `W${w.worker_id} · ${(w.module_instances?.length ? w.module_instances : w.modules || []).join(', ')}`, key: `worker:${w.worker_id}`, sample: w});
+    rows.sort((a, b) => b.sample.cpu_percent - a.sample.cpu_percent);
     let y = inner.y;
-    for (const {name, key, sample} of rows) {
-      const row = new Rect(inner.x, y, inner.w, 60), cpu = sample.cpu_percent || 0;
-      ui.lamp(row.x + 10, row.y + 20, sample.alive === false ? 'danger' : 'ok');
-      ui.text(name, row.x + 26, row.y + 20, {size: SIZE.md, weight: 500, max: row.w - 230});
-      ui.text(`pid ${sample.pid} · ${bytes(sample.pss || sample.rss)} · ${sample.num_threads ?? '—'} thr`, row.x + 26, row.y + 44, {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: row.w - 230});
-      ui.text(`${cpu.toFixed(0)}%`, row.r - 8, row.y + 20, {size: SIZE.md, family: 'mono', align: 'right', color: ui.tone(cpu > 95 ? 'warn' : 'fg')});
-      const history = stats.cpuHistory?.[key];
-      if (history?.length > 2) ui.spark(new Rect(row.r - 190, row.y + 8, 110, 24), history, {max: Math.max(100, ...history)});
-      ui.meter(new Rect(row.r - 190, row.y + 40, 182, 8), cpu / 100, {segments: 26});
-      y += 60; ui.hair(inner.x, y, inner.r, y);
+    text(ui, 'CPU: 100% = one logical core. Worker total includes children below; do not sum them twice.', inner.x, y + 12, inner.w); y += 34;
+    for (const {name, key, sample: p} of rows) {
+      const r = new Rect(inner.x, y, inner.w, 88);
+      ui.lamp(r.x + 8, r.y + 17, stats.stale ? 'warn' : p.alive === false ? 'danger' : 'ok');
+      text(ui, name, r.x + 25, r.y + 17, r.w - 225, 'fg', SIZE.sm);
+      text(ui, `PID ${p.pid} · ${p.dedicated ? 'dedicated' : 'shared/pool'} · ${bytes(p.pss || p.rss)} · ${p.num_threads} threads · ${p.num_fds} FDs`, r.x + 25, r.y + 42, r.w - 225);
+      text(ui, `Core ${p.cpu_core ?? 'unavailable'} · affinity ${p.cpu_affinity?.join(',') || 'OS managed / unavailable'}`, r.x + 25, r.y + 66, r.w - 225);
+      text(ui, `${number(p.cpu_percent)}%`, r.r - 120, r.y + 17, 120, 'primary', SIZE.md);
+      const history = stats.cpuHistory?.[key]; if (history?.length > 1) ui.spark(new Rect(r.r - 190, r.y + 40, 180, 28), history, {max: Math.max(100, ...history)});
+      y += 88;
+      for (const c of p.children || []) { text(ui, `   ↳ PID ${c.pid} ${c.name} · ${number(c.cpu_percent)}% CPU`, inner.x + 20, y + 13, inner.w - 20); y += 28; }
+      ui.hair(inner.x, y, inner.r, y); y += 5;
     }
     return y - inner.y;
   }
-
-  function drawTopics(ui, inner) {
-    const topics = [...blueprint.topics.values()].sort((a, b) => (b.bps || 0) - (a.bps || 0) || (b.hz || 0) - (a.hz || 0));
+  function drawStreams(ui, inner, s) {
     let y = inner.y;
-    for (const topic of topics) {
-      const row = new Rect(inner.x, y, inner.w, 48);
-      ui.text(topic.topic, row.x + 6, row.y + 16, {size: SIZE.sm, family: 'mono', color: ui.tone(topic.hz ? 'fg' : 'muted'), max: row.w - 250});
-      ui.text(topic.type || 'python value', row.x + 6, row.y + 36, {size: SIZE.xs - 1, family: 'mono', color: ui.tone('muted', 0.8), max: row.w - 250});
-      ui.text(hz(topic.hz), row.r - 8, row.y + 16, {size: SIZE.sm, family: 'mono', align: 'right'});
-      ui.text(bytes(topic.bps, '/s'), row.r - 8, row.y + 36, {size: SIZE.xs, family: 'mono', align: 'right', color: ui.tone('muted')});
-      if (topic.history?.length > 2) ui.spark(new Rect(row.r - 230, row.y + 10, 120, 28), topic.history);
-      y += 48; ui.hair(inner.x, y, inner.r, y);
-    }
-    if (!topics.length) { ui.empty(new Rect(inner.x, inner.y, inner.w, 200), 'No topics.'); return 200; }
-    return y - inner.y;
-  }
-
-  function drawViewers(ui, inner) {
-    const number = value => Number.isFinite(value) ? value.toFixed(1) : '—';
-    let y = inner.y;
-    const clients = [...app.diagnostics.clients].sort((a, b) => Number(a.stale) - Number(b.stale) || Number(b.immersive) - Number(a.immersive) || Number(b.visibility === 'visible') - Number(a.visibility === 'visible'));
-    for (const client of clients) {
-      const own = client.clientId === app.diagnostics.id ? ' · THIS VIEW' : '';
-      const browser = /Chrome/.test(client.userAgent) ? 'CHROME' : /Safari/.test(client.userAgent) ? 'SAFARI' : 'BROWSER';
-      ui.text(`${client.immersive ? 'HEADSET / XR' : browser} ${client.clientId.slice(0, 6)}${own}`, inner.x + 6, y + 18, {size: SIZE.md, weight: 500, color: ui.tone(client.stale ? 'muted' : 'fg')});
-      ui.text(`${client.stale ? 'STALE · ' : ''}${client.visibility} · scene ${number(client.display?.fps)} fps · RTT ${number(client.link?.rttMs)} ms`, inner.x + 6, y + 42, {size: SIZE.xs, family: 'mono', max: inner.w - 12});
-      y += 58;
-      for (const camera of client.cameras || []) {
-        ui.text(camera.key.replace(/^dimos\//, '').replace(/\/sensor_msgs\.[^/]+$/, ''), inner.x + 6, y + 16, {size: SIZE.sm, family: 'mono', max: inner.w - 12});
-        ui.text(`fps: input ${number(camera.sourceFps)} · sent ${number(camera.sentFps)} · received ${number(camera.receivedFps)} · shown ${number(camera.displayedFps)}`, inner.x + 6, y + 38, {size: SIZE.xs, family: 'mono', max: inner.w - 12});
-        ui.text(`track→shown p95 ${number(camera.latency?.stages?.trackToShown?.p95)} ms · buffer ${number(camera.jitterBufferMs)} ms`, inner.x + 6, y + 59, {size: SIZE.xs, family: 'mono', max: inner.w - 12});
-        ui.text(`encode p95 ${number(camera.latency?.stages?.encoding?.p95)} ms · last frame ${number(camera.lastDisplayedAgoMs)} ms ago`, inner.x + 6, y + 80, {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: inner.w - 12});
-        y += 94;
+    for (const client of [...s.clients].sort((a, b) => Number(a.stale) - Number(b.stale) || Number(b.clientId === app.diagnostics.id) - Number(a.clientId === app.diagnostics.id))) {
+      const mine = client.clientId === app.diagnostics.id;
+      ui.heading(new Rect(inner.x, y, inner.w, 30), `${client.immersive ? 'XR' : 'BROWSER'} ${client.clientId.slice(0, 6)}${mine ? ' · THIS VIEW' : ''}`, `${client.stale ? 'STALE' : client.visibility} · ${number(client.display?.fps)} fps`); y += 38;
+      text(ui, `RTT ${number(client.link?.rttMs)} ms · UI frame p95 ${number(client.display?.frameMsP95)} ms · ${client.connection}`, inner.x, y + 12, inner.w); y += 30;
+      const path = client.link?.gateway?.selectedPath, bw = client.link?.gateway?.bandwidth;
+      text(ui, `Path ${path?.local?.type || '—'} → ${path?.remote?.type || '—'} · ${path?.local?.protocol || '—'} · observer ${client.collector?.rtc?.state || 'unknown'}`, inner.x, y + 12, inner.w); y += 26;
+      text(ui, `Video queue ${number(bw?.videoQueueDelayMs)} ms · pacer ${number(bw?.pacerDelayMs)} ms · ${number(bw?.pacerDroppedPackets, 0)} pacer drops · brake ${bw?.videoBrakeReason || 'none reported'}`, inner.x, y + 12, inner.w); y += 30;
+      for (const c of client.cameras || []) {
+        const finding = cameraFinding(c, client), rows = new Rect(inner.x, y + 30, inner.w, 62).cols(5, 6);
+        text(ui, c.key, inner.x, y + 13, inner.w, 'fg', SIZE.sm);
+        [['INPUT', c.sourceFps], ['SEND', c.sentFps], ['RECEIVE', c.receivedFps], ['DECODE', c.decodedFps], ['DISPLAY', c.displayedFps]].forEach(([label, value], i) => {
+          const r = rows[i]; text(ui, label, r.x, r.y + 10, r.w); text(ui, `${number(value)} fps`, r.x, r.y + 35, r.w, 'primary', SIZE.md);
+        }); y += 96;
+        text(ui, `${finding.stage}: ${finding.detail}`, inner.x, y + 12, inner.w, finding.tone); y += 28;
+        const stages = c.latency?.stages;
+        text(ui, `Encode p95 ${number(stages?.encoding?.p95)} ms · track→shown p95 ${number(stages?.trackToShown?.p95)} ms · buffer ${number(c.jitterBufferMs)} ms`, inner.x, y + 12, inner.w); y += 26;
+        text(ui, `Last shown ${number(c.lastDisplayedAgoMs)} ms ago · decode ${number(c.decodeMs)} ms · lost packets ${number(c.receiver?.packetsLost, 0)} · freezes ${number(c.receiver?.freezeCount, 0)}`, inner.x, y + 12, inner.w); y += 32;
+        ui.hair(inner.x, y, inner.r, y); y += 10;
       }
+      if (!client.cameras?.length) { text(ui, 'No displayed camera subscriptions in this viewer.', inner.x, y + 14, inner.w); y += 30; }
       const bandwidth = client.link?.gateway?.bandwidth;
-      ui.text(`link budget ${number(bandwidth?.budgetBytesPerSec / 1e6)} MB/s · demand ${number(bandwidth?.demandBytesPerSec / 1e6)} MB/s`, inner.x + 6, y + 16, {size: SIZE.xs, family: 'mono', max: inner.w - 12}); y += 30;
-      const streams = [...client.streams || []].filter(stream => stream.allocation).sort((a, b) => b.allocation.demandBytesPerSec - a.allocation.demandBytesPerSec).slice(0, 4);
-      for (const stream of streams) {
-        ui.text(stream.key, inner.x + 6, y + 16, {size: SIZE.xs, family: 'mono', max: inner.w - 12});
-        ui.text(`grant ${number(stream.allocation.budgetBytesPerSec / 1e6)} / wants ${number(stream.allocation.demandBytesPerSec / 1e6)} MB/s · priority ${stream.bandwidthPriority ?? 1}`, inner.x + 6, y + 36, {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: inner.w - 12});
-        y += 48;
+      text(ui, `Link grant ${bytes(bandwidth?.budgetBytesPerSec, '/s')} · demand ${bytes(bandwidth?.demandBytesPerSec, '/s')}`, inner.x, y + 14, inner.w); y += 32;
+      for (const stream of (client.streams || []).filter(t => t.stats?.queuedBytes > 0 || t.stats?.blockedMs > 0 || t.allocation?.constrained)) {
+        text(ui, stream.key, inner.x, y + 12, inner.w, 'warn'); y += 25;
+        text(ui, `Queued ${bytes(stream.stats?.queuedBytes)} · blocked ${number(stream.stats?.blockedMs)} ms cumulative · constrained ${!!stream.allocation?.constrained}`, inner.x, y + 12, inner.w); y += 32;
       }
-      ui.hair(inner.x, y, inner.r, y); y += 12;
+      y += 12;
     }
-    if (y === inner.y) { ui.empty(new Rect(inner.x, y, inner.w, 200), 'Waiting for viewer diagnostics.', app.diagnostics.error || 'Each viewer reports every two seconds after reloading.'); return 200; }
+    ui.heading(new Rect(inner.x, y, inner.w, 30), 'ALL LIVE TOPICS', 'Select a writer to inspect its module'); y += 38;
+    for (const t of [...s.topics].sort((a, b) => (b.bps || 0) - (a.bps || 0))) {
+      const r = new Rect(inner.x, y, inner.w, 55);
+      ui.row(r, {id: `stats-topic:${t.key}`, onClick: () => { const writer = t.writers[0]; if (writer) openModule(app, writer); }});
+      text(ui, t.topic, r.x + 5, r.y + 14, r.w - 235, 'fg');
+      text(ui, `${t.type || 'Python'} · ${t.rateState || 'unobserved'} · ${t.writers.length} writers → ${t.readers.length} readers`, r.x + 5, r.y + 38, r.w - 235);
+      text(ui, `${number(t.hz)} Hz · ${bytes(t.bps, '/s')}`, r.r - 225, r.y + 14, 220, 'primary');
+      if (t.history?.length > 2) ui.spark(new Rect(r.r - 220, r.y + 28, 215, 20), t.history);
+      y += 55;
+    }
     return y - inner.y;
   }
-
+  function drawEvents(ui, inner, s) {
+    let y = inner.y;
+    text(ui, 'Run warnings/errors, folded by consecutive identical messages. Times below are UTC.', inner.x, y + 13, inner.w); y += 35;
+    if (s.logError) { text(ui, s.logError, inner.x, y + 13, inner.w, 'danger'); y += 30; }
+    for (const record of [...s.logs].reverse()) {
+      const tone = record.level === 'warning' ? 'warn' : 'danger';
+      text(ui, `${String(record.timestamp).slice(11, 23)} · ${record.level.toUpperCase()} · ×${record.count} · ${record.logger}`, inner.x, y + 13, inner.w, tone); y += 28;
+      y += ui.wrap(record.event, new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, family: 'mono', maxLines: 6}) + 12;
+    }
+    return y - inner.y;
+  }
   const panel = app.panel({
-    id, title: 'Load', glyph: 'pulse', width: 0.44, height: 0.5, onClose: () => app.dock.close(id),
+    id, title: 'Stats', glyph: 'pulse', width: .68, height: .58, onClose: () => app.dock.close(id),
     draw(ui, content) {
-      ui.chips(content.cutTop(36, 10), [['processes', 'PROCESSES'], ['topics', 'TOPICS'], ['viewers', 'VIEWERS']], state.tab, tab => { state.tab = tab; }, {id: 'tab', size: SIZE.xs});
-      if (state.tab === 'viewers') { ui.scroll(content, state.tab, inner => drawViewers(ui, inner)); return; }
-      if (!blueprint.running) { ui.empty(content, 'No blueprint is running.'); return; }
-      ui.scroll(content, state.tab, inner => state.tab === 'processes' ? drawProcesses(ui, inner) : drawTopics(ui, inner));
+      const s = state.frozen || state.history.at(-1);
+      const top = content.cutTop(32, 8);
+      ui.button(top.cutRight(100, 8), 'EXPORT', exportEvidence, {id: 'stats-export', size: SIZE.xs, enabled: !!s});
+      ui.button(top.cutRight(100, 8), state.frozen ? 'LIVE' : 'FREEZE', () => { if (state.frozen) { state.frozen = null; state.frozenWindow = null; } else { state.frozenWindow = state.history.slice(); state.frozen = state.frozenWindow.at(-1); } }, {id: 'stats-freeze', size: SIZE.xs, enabled: !!s, tone: state.frozen ? 'warn' : 'primary'});
+      text(ui, s ? `${state.frozen ? 'FROZEN' : 'LIVE'} ${time(s.at)} · ${state.history.length} samples` : 'Collecting diagnostics…', top.x, top.cy, top.w, state.frozen ? 'warn' : 'primary');
+      if (state.frozen && state.frozenWindow?.length > 1) ui.slider(content.cutTop(30, 8), Math.max(0, state.frozenWindow.indexOf(state.frozen)), 0, state.frozenWindow.length - 1, index => { state.frozen = state.frozenWindow[Math.round(index)]; }, {id: 'stats-history', step: 1, format: index => time(state.frozenWindow[Math.round(index)].at)});
+      ui.chips(content.cutTop(36, 10), [['overview', 'OVERVIEW'], ['graph', 'GRAPH'], ['system', 'SYSTEM'], ['processes', 'WORKERS'], ['streams', 'STREAMS'], ['events', 'EVENTS']], state.tab, tab => { state.tab = tab; }, {id: 'stats-tab', size: SIZE.xs});
+      if (!s) { ui.empty(content, 'Collecting measurements…'); return; }
+      if (state.tab === 'graph') { drawStatsGraph(ui, content, s, state.graph, app); return; }
+      const draws = {overview: drawOverview, system: drawSystem, processes: drawProcesses, streams: drawStreams, events: drawEvents};
+      ui.scroll(content, state.tab, inner => draws[state.tab](ui, inner, s));
     },
   });
-  for (const type of ['stats', 'rates', 'change']) blueprint.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});
-  app.diagnostics.addEventListener('change', () => panel.invalidate(), {signal: panel.signal});
+  panel.onDispose = () => { state.stopped = true; };
+  capture(); poll();
   return app.dock.open(panel, 'right');
 }
