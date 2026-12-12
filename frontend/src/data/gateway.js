@@ -54,6 +54,11 @@ async function binary(path, {timeout = 120000} = {}) {
 }
 
 export const gateway = {
+  experiments: {
+    list: () => request('api/experiments'),
+    add: folder => request('api/experiments', {method: 'POST', body: {folder}}),
+    get: id => request(`api/experiments/${segment(id)}`),
+  },
   liveModel: {
     prepare: bytes => upload('api/scenes/live', bytes),
     asset: (id, key, bytes) => upload(`api/scenes/live/${segment(id)}/assets/${segment(key)}`, bytes),
