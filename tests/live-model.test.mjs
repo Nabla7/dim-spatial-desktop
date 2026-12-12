@@ -81,3 +81,90 @@ test('a live USD body follows TF and keeps the source solid material', async t =
   assert.equal(mesh.material, solid);
   assert.equal(layer.pending.size, 0);
 });
+
+function loadingLayer(t) {
+  const layers = {bus: {}, tf: {}, stage: {materials: new Set()}, theme: {}, emit() {}};
+  const layer = new RobotLayer(layers, {files: {}, request: {}, hardware: true});
+  layer.files = {};
+  layer.names = [];
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const requests = [];
+  t.mock.method(layer, 'ask', uri => { requests.push(uri); layer.pending.set(uri, now); });
+  t.after(() => layer.dispose());
+  return {layer, requests, tick(ms) { now += ms; layer.requestUsdAssets(now); }};
+}
+
+const assetReply = uri => ({uri, data: new Uint8Array([128, 42])});
+const incomplete = n => ({id: 'room', ready: false,
+  assets: Array.from({length: n}, (_, i) => ({name: 'tex' + i, key: 'id' + i}))});
+
+test('missing USD dependencies stay retryable and complete one build after late and duplicate replies', async t => {
+  const {layer, requests, tick} = loadingLayer(t);
+  const uploads = [];
+  t.mock.method(gateway.liveModel, 'asset', async (id, key) => uploads.push([id, key]));
+  const build = t.mock.method(gateway.liveModel, 'build', async id => ({id, ready: true, frames: []}));
+  t.mock.method(gateway.liveModel, 'file', () => 'room.glb');
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async () => ({scene: new THREE.Group()}));
+  await layer.loadUsd(async () => incomplete(67));
+  assert.deepEqual(requests, ['tex0', 'tex1', 'tex2']);
+  layer.receive({uri: 'tex0', data: new Uint8Array()});
+  layer.receive(assetReply('tex66')); // broadcast to another viewer
+  // Drop the first file. Each successful upload frees one slot.
+  for (let i = 1; i < 67; i++) {
+    assert.ok(layer.pending.size <= 3);
+    const uri = 'tex' + i;
+    assert.ok(layer.pending.has(uri));
+    layer.receive(assetReply(uri));
+    layer.receive(assetReply(uri));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(uploads.length, 66);
+  assert.equal(build.mock.callCount(), 0);
+  assert.match(layer.detail, /66\/67/);
+  tick(3999);
+  assert.equal(requests.length, 67);
+  for (const wait of [1,8000,16000,32000,32000]) tick(wait);
+  assert.equal(requests.filter(name => name === 'tex0').length, 6);
+  assert.equal(layer.pending.size, 1);
+  layer.receive(assetReply('tex0'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(build.mock.callCount(), 1);
+  assert.equal(uploads.length, 67);
+  assert.equal(layer.usdLoading, false);
+  assert.equal(layer.usdAssets.size, 0);
+  assert.equal(layer.pending.size, 0);
+});
+
+test('stopping a USD load discards pending and late uploads before a new scene', async t => {
+  const {layer} = loadingLayer(t);
+  let done;
+  t.mock.method(gateway.liveModel, 'asset', () => new Promise(resolve => { done = resolve; }));
+  const build = t.mock.method(gateway.liveModel, 'build', async () => incomplete(1));
+  await layer.loadUsd(async () => incomplete(10));
+  layer.receive(assetReply('tex0'));
+  layer.stop();
+  assert.equal(layer.usdAssets.size, 0);
+  assert.equal(layer.pending.size, 0);
+  await layer.loadUsd(async () => ({...incomplete(1), id: 'other'}));
+  done();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(build.mock.callCount(), 0);
+  assert.equal(layer.usdAssets.size, 1);
+  assert.equal(layer.usdLoading, true);
+});
+
+test('failed uploads clear incomplete USD state and leave the layer ready to request the root', async t => {
+  const {layer} = loadingLayer(t);
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(gateway.liveModel, 'asset', async () => { throw Error('connection lost'); });
+  await layer.loadUsd(async () => incomplete(3));
+  layer.receive(assetReply('tex1'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(layer.detail, /connection lost/);
+  assert.equal(layer.usdLoading, false);
+  assert.equal(layer.usdAssets.size, 0);
+  assert.equal(layer.pending.size, 0);
+  await layer.loadUsd(async () => incomplete(2));
+  assert.equal(layer.pending.size, 2);
+});

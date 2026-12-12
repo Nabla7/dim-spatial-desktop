@@ -145,7 +145,7 @@ export class RobotLayer extends Layer {
     this.findModels();
   }
 
-  stop() { super.stop(); clearInterval(this.timer); this.publisher = null; this.files = null; this.generation++; this.usdLoading = false; }
+  stop() { super.stop(); clearInterval(this.timer); this.publisher = null; this.files = null; this.resetUsd(); }
 
   // Every answer on /file_info goes to everyone listening, whoever asked. So this layer listens only
   // while it is owed something: another page loading ten thousand collision meshes then costs this one nothing.
@@ -173,7 +173,8 @@ export class RobotLayer extends Layer {
     if (owed) this.idleSince = now;
     this.listenForFiles(owed || now - (this.idleSince || 0) < 3000);
     if (!this.files) { this.touch(); return; }
-    if (!this.model && !this.usdLoading) {
+    if (this.usdLoading) { this.requestUsdAssets(now); return; }
+    if (!this.model) {
       if (now - (this.lastAsk || 0) > 2500) {
         if (this.hardware) this.ask('root.usda');
         else { this.ask('*.urdf'); this.ask('*.usda'); }
@@ -196,6 +197,36 @@ export class RobotLayer extends Layer {
     this.touch();
   }
 
+  // USD texture and sublayer files are dependencies, not optional URDF
+  // names. Keep a small window through the gateway and the HTTP upload.
+  // Expired requests free their slot. Retry them with backoff while shown.
+  requestUsdAssets(now) {
+    if (!this.usdAssets.size) return;
+    let active = 0, delayed = 0;
+    for (const [uri, asset] of this.usdAssets) {
+      const sent = this.pending.get(uri);
+      if (sent !== undefined && now - sent >= 4000) this.pending.delete(uri);
+      if (asset.uploading || this.pending.has(uri)) active++;
+      else if (asset.attempts) delayed++;
+    }
+    for (const [uri, asset] of this.usdAssets) {
+      if (active >= 3) break;
+      if (asset.uploading || this.pending.has(uri) || now < asset.next) continue;
+      asset.next = now + 4000 * (2 ** Math.min(3, asset.attempts++));
+      this.ask(uri); active++;
+    }
+    const progress = this.usdTotal - this.usdAssets.size;
+    this.detail = `USD ${progress}/${this.usdTotal} files` + (delayed ? ` · retrying ${delayed}` : '');
+    this.touch();
+  }
+
+  resetUsd() {
+    this.generation++;
+    this.usdLoading = false;
+    for (const uri of this.usdAssets.keys()) this.pending.delete(uri);
+    this.usdAssets.clear();
+  }
+
   receive(file) {
     if (file.data.length && /\.(usd|usda)$/.test(file.uri) && !this.usdAssets.has(file.uri)) {
       this.pending.delete(file.uri);
@@ -206,18 +237,21 @@ export class RobotLayer extends Layer {
       this.loadUsd(() => gateway.liveModel.prepare(file.data));
       return;
     }
-    if (this.usdAssets.has(file.uri)) {
-      const key = this.usdAssets.get(file.uri);
-      this.usdAssets.delete(file.uri); this.pending.delete(file.uri); this.wanted.delete(file.uri);
+    const asset = this.usdAssets.get(file.uri);
+    if (asset) {
+      // A late duplicate or empty "file not found" must never overwrite
+      // the local cache or finish the batch.
+      if (asset.uploading || !asset.attempts || !file.data.length) return;
+      this.pending.delete(file.uri);
       this.lastFile = performance.now();
       const generation = this.generation;
-      this.usdUploads ??= new Set();
-      const upload = gateway.liveModel.asset(this.usdId, key, file.data);
-      this.usdUploads.add(upload);
-      upload.then(() => {
-        this.usdUploads.delete(upload);
-        if (generation === this.generation && !this.usdAssets.size && !this.usdUploads.size) this.loadUsd(() => gateway.liveModel.build(this.usdId));
-      }).catch(error => this.usdFailed(error));
+      asset.uploading = true;
+      gateway.liveModel.asset(this.usdId, asset.key, file.data).then(() => {
+        if (generation !== this.generation) return;
+        this.usdAssets.delete(file.uri);
+        if (!this.usdAssets.size) this.loadUsd(() => gateway.liveModel.build(this.usdId));
+        else this.requestUsdAssets(performance.now());
+      }).catch(error => { if (generation === this.generation) this.usdFailed(error); });
       return;
     }
     if (file.uri.endsWith('.urdf')) {
@@ -240,19 +274,24 @@ export class RobotLayer extends Layer {
   }
 
   usdFailed(error) {
-    this.usdLoading = false; this.detail = `USD: ${error.message}`; this.lastAsk = performance.now();
+    this.resetUsd(); this.detail = `USD: ${error.message}`; this.lastAsk = performance.now();
     console.warn('live USD model:', error); this.layers.emit();
   }
 
   async loadUsd(prepare) {
     const generation = this.generation;
+    this.usdLoading = true;
     this.detail = 'Loading USD model';
     try {
       const model = await prepare();
       if (generation !== this.generation) return;
       this.usdId = model.id;
       if (!model.ready) {
-        for (const {name, key} of model.assets) { this.usdAssets.set(name, key); this.wanted.add(name); }
+        if (!model.assets.length) throw Error('No assets requested for incomplete model');
+        for (const {name, key} of model.assets)
+          this.usdAssets.set(name, {key, attempts: 0, next: 0, uploading: false});
+        this.usdTotal = this.usdAssets.size;
+        this.requestUsdAssets(performance.now());
         return;
       }
       const gltf = await new GLTFLoader().loadAsync(gateway.liveModel.file(model.id));
