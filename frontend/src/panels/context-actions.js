@@ -217,6 +217,10 @@ export function openActions(app) {
         tab, value => { tab = value; }, {id: 'view', size: SIZE.sm});
       const problem = model.error || model.problem || (model.stale ? 'Observation expired' : '');
       detail(ui, content.cutTop(30, 5), problem || context.detail, problem ? 'warn' : 'fg');
+      if (context.candidate_sha256) {
+        const version = context.candidate_sha256.slice(0, 12);
+        detail(ui, content.cutTop(28, 4), 'Candidate   ' + (context.candidate_name || 'current') + '   /   ' + version);
+      }
       if (model.run && (model.running || tab === 'now')) drawProgress(ui, content, model);
       ui.scroll(content, tab, box => {
         const start = box.y;
