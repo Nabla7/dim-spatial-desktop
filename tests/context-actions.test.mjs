@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionProviders, groupOffers, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
+import {actionProviders, bindingPreview, groupOffers, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -209,4 +209,22 @@ test('a live failure is shown once while the next prompt tracks new measurements
   post({...failed, context: {...menu.context, offers: [{...pick, reason: 'Too far away'}]}});
   assert.deepEqual(notices, ['Load slipped']);
   assert.equal(model.reason(), 'Too far away');
+});
+
+test('retargeting keeps verbs, rejects dead ends and pauses on ambiguous replacements', () => {
+  const routine = [{verb: 'grasp', target: 'previous'}, {verb: 'release', target: 'oldRack'}];
+  const blocked = action('grasp', 'fastened', 'empty', 'stuck');
+  const offers = [blocked, pick, unload, other];
+  const plan = bindingPreview(offers, routine);
+  assert.deepEqual(plan.chain, [pick]);
+  assert.deepEqual(plan.options, [[pick], [unload, other]]);
+  assert.equal(plan.complete, false);
+  const review = bindingPreview(offers, routine, [pick, other]);
+  assert.deepEqual(review.chain, [pick, other]);
+  assert.equal(review.complete, true);
+  assert.equal(routine[0].target, 'previous');
+  assert.equal(bindingPreview([blocked, other], routine), null);
+  assert.equal(bindingPreview([pick, unload], routine, [pick, other]), null);
+  assert.equal(bindingPreview([pick, unload], [...routine, {verb:'drive',target:'door'}]), null);
+  assert.deepEqual(bindingPreview(offers, [pick, unload]).chain, [pick, unload]);
 });

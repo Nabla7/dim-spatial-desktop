@@ -1,6 +1,6 @@
 // The deck gives the next available move. The panel is an editor and a
 // monitor for the very same choices, including the ones that are blocked.
-import {groupOffers, preview, regionSamples, sameStep} from '../data/context-actions.js';
+import {bindingPreview, groupOffers, preview, regionSamples, sameStep} from '../data/context-actions.js';
 import {SIZE} from '../ui/holo.js';
 import {words} from '../util.js';
 
@@ -178,7 +178,7 @@ function drawNearby(ui, box, model) {
   }
 }
 
-function drawSaved(ui, box, model, edit) {
+function drawSaved(ui, box, model, edit, retarget) {
   const {context, menu} = model;
   ui.heading(box.cutTop(34, 9), 'Saved routines', String(menu.routines.length));
   if (!menu.routines.length) detail(ui, box.cutTop(37), 'Use Build to save a sequence on this robot.');
@@ -187,12 +187,64 @@ function drawSaved(ui, box, model, edit) {
     const blocked = reason || model.reason(chain[0], context.revision), row = box.cutTop(62, 4);
     ui.button(row.cutRight(114, 9), 'RUN', () => model.start(chain[0], context.revision, routine),
       {id: 'routine:' + routine.id + ':' + context.revision, enabled: !blocked, tone: 'ok', size: SIZE.sm, icon: 'play'});
+    if (bindingPreview(context.offers, routine.steps))
+      ui.button(row.cutRight(127, 8), 'TARGETS', () => retarget(routine, context.revision),
+        {id: 'retarget:' + routine.id, size: SIZE.xs});
     ui.button(row, routine.name, () => edit(routine), {id: 'edit:' + routine.id, size: SIZE.sm, align: 'left',
       sub: routine.id.slice(0, 7) + '    ' + routine.steps.length + ' steps    Edit a copy'});
-    detail(ui, box.cutTop(28), chain.map(o => o.label).join('  →  '), 'fg');
+    if (chain.length) detail(ui, box.cutTop(28), chain.map(o => o.label).join('  →  '), 'fg');
     if (blocked) detail(ui, box.cutTop(25), blocked, 'warn');
     box.cutTop(11);
   }
+}
+
+function drawTargets(ui, box, model, review, close, edit) {
+  const {routine, revision, owner, selected} = review;
+  const header = box.cutTop(52, 10);
+  ui.button(header.cutRight(112, 8), 'BACK', close, {id: 'back', size: SIZE.sm});
+  ui.heading(header, routine.name, routine.id.slice(0, 7));
+  const {context} = model;
+  const plan = owner === model.provider && revision === context.revision
+    && model.menu.routines.some(r => r.id === routine.id)
+    && bindingPreview(context.offers, routine.steps, selected);
+  if (!plan) { detail(ui, box.cutTop(40), 'Targets changed. Reopen this routine.', 'warn'); return; }
+  const {chain, options, complete} = plan;
+  detail(ui, box.cutTop(34, 8), 'Review this run. The saved version stays unchanged.');
+  for (let i = 0; i < routine.steps.length; i++) {
+    const item = chain[i], row = box.cutTop(49, 5);
+    const choose = o => { review.selected = [...chain.slice(0, i).map(step), step(o)]; };
+    const number = row.cutLeft(49, 5);
+    detail(ui, number, String(i + 1).padStart(2, '0'), 'primary', SIZE.md);
+    if (!item) {
+      detail(ui, row, 'Choose a target for ' + words(routine.steps[i].verb), 'warn', SIZE.sm);
+      for (const o of groupOffers(options[i])) {
+        const points = regionSamples(options[i], o);
+        const label = points.length > 1 ? points[0].label + ' … ' + points.at(-1).label : o.label;
+        ui.button(box.cutTop(55, 6), label + '    /    ' + o.object_name, () => choose(o),
+          {id: 'choose-target:' + i + ':' + key(o), size: SIZE.sm, align: 'left'});
+      }
+      return;
+    }
+    const alternatives = groupOffers(options[i], item);
+    if (alternatives.length > 1)
+      ui.button(row.cutRight(112, 7), 'CHANGE', () => choose(alternatives[(alternatives.indexOf(item) + 1) % alternatives.length]),
+        {id: 'change:' + i, size: SIZE.xs});
+    detail(ui, row, item.label + '   /   ' + item.object_name, sameStep(item, routine.steps[i]) ? 'fg' : 'primary', SIZE.sm);
+    const points = regionSamples(options[i], item);
+    if (points.length > 1) {
+      const area = box.cutTop(50, 8);
+      detail(ui, area.cutLeft(130, 10), 'Drag spot');
+      drawSamples(ui, area, points, item, 'bind-area:' + i, choose, false);
+    }
+  }
+  if (!complete) return;
+  const adapted = {...routine, steps: chain.map(step)};
+  const blocked = model.reason(chain[0], revision);
+  const buttons = box.cutTop(68, 8);
+  ui.button(buttons.cutLeft(169, 10), 'EDIT COPY', () => edit(adapted), {id: 'copy-binding', size: SIZE.sm});
+  ui.button(buttons, 'RUN ONCE', () => { close(); void model.start(chain[0], revision, adapted); },
+    {id: 'run-bound:' + routine.id + ':' + revision, icon: 'play', enabled: !blocked, tone: 'ok', size: SIZE.sm});
+  detail(ui, box.cutTop(38), blocked || 'Checks conditions again before each step.', blocked ? 'warn' : 'muted');
 }
 
 function drawBuilder(ui, box, model, draft, save) {
@@ -240,8 +292,12 @@ function drawBuilder(ui, box, model, draft, save) {
 export function openActions(app) {
   if (app.dock.has(PANEL)) { app.dock.close(PANEL); return; }
   const model = app.controls.contextual;
-  let tab = 'now', draft = {name: '', steps: []};
-  const edit = routine => { draft = {name: routine.name, steps: routine.steps.map(step)}; tab = 'build'; };
+  let tab = 'now', draft = {name: '', steps: []}, review = null;
+  const edit = routine => { review = null; draft = {name: routine.name, steps: routine.steps.map(step)}; tab = 'build'; };
+  const retarget = (routine, revision) => {
+    const plan = bindingPreview(model.context.offers, routine.steps);
+    if (plan) review = {routine, revision, owner: model.provider, selected: plan.chain.map(step)};
+  };
   const save = async () => {
     const original = draft;
     original.saving = true;
@@ -267,10 +323,11 @@ export function openActions(app) {
         detail(ui, content.cutTop(28, 4), 'Candidate   ' + (context.candidate_name || 'current') + '   /   ' + version);
       }
       if (model.run && (model.running || tab === 'now')) drawProgress(ui, content, model);
-      ui.scroll(content, tab, box => {
+      ui.scroll(content, tab === 'saved' && review ? 'targets' : tab, box => {
         const start = box.y;
         if (tab === 'now') drawNearby(ui, box, model);
-        if (tab === 'saved') drawSaved(ui, box, model, edit);
+        if (tab === 'saved' && review) drawTargets(ui, box, model, review, () => { review = null; }, edit);
+        else if (tab === 'saved') drawSaved(ui, box, model, edit, retarget);
         if (tab === 'build') drawBuilder(ui, box, model, draft, save);
         return box.y - start;
       });

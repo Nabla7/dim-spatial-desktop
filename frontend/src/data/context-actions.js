@@ -85,6 +85,28 @@ export function preview(offers, steps) {
   return {chain, next, reason: null};
 }
 
+// Keep the verbs and order of a saved routine. Work back from the last
+// step so a choice cannot strand the next step. A missing target with more
+// than one possible replacement must be selected by the operator.
+export function bindingPreview(offers, steps, selected = []) {
+  const options = [];
+  let required = null;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    options[i] = offers.filter(o => o.verb === steps[i].verb && (!required || required.has(o.produces)));
+    if (!options[i].length) return null;
+    required = new Set(options[i].flatMap(o => o.requires));
+  }
+  const chain = [];
+  for (let i = 0; i < options.length; i++) {
+    if (i) options[i] = options[i].filter(o => o.requires.includes(chain[i - 1].produces));
+    const exact = options[i].find(o => sameStep(o, selected[i] || steps[i]));
+    if (!exact && selected[i]) return null;  // never replace an explicit choice
+    if (!exact && options[i].length > 1) break;
+    chain.push(exact || options[i][0]);
+  }
+  return {chain, options, complete: chain.length === steps.length};
+}
+
 export class ContextActions extends EventTarget {
   constructor(controls) {
     super();

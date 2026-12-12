@@ -122,6 +122,9 @@ An active provider can describe what's within reach and why a move is
 blocked. **Task view** brings the scene and robot into focus. **Map**
 restores your layers. The location marker follows the live coordinate
 frame. An arrow at the edge points to a destination outside the view.
+Choose **Room** on a flat display to follow the robot around the room.
+It cuts through foreground walls while following. **Table** restores
+the tabletop. The Layers panel shows file progress during a cold load.
 
 - Open **Control** and arm. Stop driving before interacting. Use **[**
   and **]** to cycle actions, then **X** or the action button to start.
@@ -133,7 +136,13 @@ frame. An arrow at the edge points to a destination outside the view.
   progress. **Build** checks the step order. Use **Target** to switch
   destinations or drag the strip to store a particular spot. **Save**
   records a version without moving. In **Saved**, click a name to edit
-  a copy. **Run** starts the chosen version.
+  a copy. **Run** starts the chosen version with its original targets.
+- Use **Saved → Targets** to try the same actions on another object.
+  Review the highlighted changes, choose any ambiguous destinations
+  and drag the strip to adjust. **Run once** uses those targets for
+  one execution. **Edit copy** opens the proposed steps in Build.
+  A change of scene or selection invalidates the review. A sequence
+  with no compatible order has no Targets button.
 - Each step checks the current evidence again. **Cancel** requests a
   stop of the current action. An interrupted grasp may still hold the
   object. Check the measured state and available recovery actions.
