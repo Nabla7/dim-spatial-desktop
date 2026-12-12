@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionProviders, bindingPreview, groupOffers, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
+import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -227,4 +227,18 @@ test('retargeting keeps verbs, rejects dead ends and pauses on ambiguous replace
   assert.equal(bindingPreview([pick, unload], routine, [pick, other]), null);
   assert.equal(bindingPreview([pick, unload], [...routine, {verb:'drive',target:'door'}]), null);
   assert.deepEqual(bindingPreview(offers, [pick, unload]).chain, [pick, unload]);
+});
+
+
+test('Saved lists sequences for these targets first and keeps pointer order on contact loss', () => {
+  const away = {steps: [{...pick, target: 'another'}]};
+  const a = {steps: [pick, unload]}, b = {steps: [pick, other]};
+  const routines = [away, a, b];
+  for (const reason of [null, 'Tracking lost']) {
+    const result = nearbyRoutines([{...pick, reason}, unload, other], routines);
+    assert.deepEqual(result.map(item => item.routine), [a, b, away]);
+    assert.equal(result[0].chain[0].reason, reason);
+    assert.match(result.at(-1).reason, /unavailable/);
+  }
+  assert.deepEqual(routines, [away, a, b]);
 });

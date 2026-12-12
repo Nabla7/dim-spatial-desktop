@@ -1,6 +1,6 @@
 // The deck gives the next available move. The panel is an editor and a
 // monitor for the very same choices, including the ones that are blocked.
-import {bindingPreview, groupOffers, preview, regionSamples, sameStep} from '../data/context-actions.js';
+import {bindingPreview, groupOffers, nearbyRoutines, preview, regionSamples, sameStep} from '../data/context-actions.js';
 import {SIZE} from '../ui/holo.js';
 import {words} from '../util.js';
 
@@ -182,8 +182,12 @@ function drawSaved(ui, box, model, edit, retarget) {
   const {context, menu} = model;
   ui.heading(box.cutTop(34, 9), 'Saved routines', String(menu.routines.length));
   if (!menu.routines.length) detail(ui, box.cutTop(37), 'Use Build to save a sequence on this robot.');
-  for (const routine of menu.routines) {
-    const {chain, reason} = preview(context.offers, routine.steps);
+  let other = false;
+  for (const {routine, chain, reason} of nearbyRoutines(context.offers, menu.routines)) {
+    if (reason && !other) {
+      ui.heading(box.cutTop(34, 9), 'Other targets', 'REVIEW TO REUSE');
+      other = true;
+    }
     const blocked = reason || model.reason(chain[0], context.revision), row = box.cutTop(62, 4);
     ui.button(row.cutRight(114, 9), 'RUN', () => model.start(chain[0], context.revision, routine),
       {id: 'routine:' + routine.id + ':' + context.revision, enabled: !blocked, tone: 'ok', size: SIZE.sm, icon: 'play'});

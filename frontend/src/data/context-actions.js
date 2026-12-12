@@ -85,6 +85,13 @@ export function preview(offers, steps) {
   return {chain, next, reason: null};
 }
 
+// Keep compatible routines together without moving a button under a pointer
+// as reach or contact changes. Starting still checks the exact target and revision.
+export function nearbyRoutines(offers, routines) {
+  return routines.map(routine => ({routine, ...preview(offers, routine.steps)}))
+    .sort((a, b) => Number(!!a.reason) - Number(!!b.reason));
+}
+
 // Keep the verbs and order of a saved routine. Work back from the last
 // step so a choice cannot strand the next step. A missing target with more
 // than one possible replacement must be selected by the operator.
