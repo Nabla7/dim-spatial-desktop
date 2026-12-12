@@ -199,3 +199,14 @@ test('reject ambiguous placements and invalid or missing scene anchors', () => {
     assert.throws(() => readMenu(JSON.stringify(loaded(offers))));
   }
 });
+
+test('a live failure is shown once while the next prompt tracks new measurements', t => {
+  const {post, notices, model} = setup(t);
+  const run = {id: 'walk', steps: [pick], state: 'running'};
+  post({...menu, run});
+  const failed = {...menu, run: {...run, state: 'failed', detail: 'Load slipped'}};
+  post(failed); post(failed);
+  post({...failed, context: {...menu.context, offers: [{...pick, reason: 'Too far away'}]}});
+  assert.deepEqual(notices, ['Load slipped']);
+  assert.equal(model.reason(), 'Too far away');
+});

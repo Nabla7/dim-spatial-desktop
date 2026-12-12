@@ -40,7 +40,7 @@ function drawSamples(ui, row, points, selected, id, choose, live = true) {
 function openDeck(app, control, dismiss) {
   const model = app.controls.contextual;
   const panel = app.panel({
-    id: DECK, bare: true, width: 0.87, height: 0.068,
+    id: DECK, bare: true, width: 1.14, height: 0.068,
     draw(ui, content) {
       const {choice, context, choices, run, running, stale} = model;
       const revision = context?.revision, reason = model.reason(), ready = !reason;
@@ -53,6 +53,8 @@ function openDeck(app, control, dismiss) {
       const view = app.actionView;
       if (view.available) ui.button(content.cutRight(126, 10), view.active ? 'MAP' : 'TASK VIEW',
         () => view.toggle(), {id: 'task-view', icon: view.active ? 'grid' : 'eye', size: SIZE.xs});
+      if (view.canWiden) ui.button(content.cutRight(114, 10), view.room ? 'TABLE' : 'ROOM',
+        () => view.widen(!view.room), {id: 'room-view', size: SIZE.xs, on: !!view.room});
       const button = content.cutRight(247, 14);
       if (running) {
         ui.button(button, 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', sub: 'Hold current pose'});
@@ -76,12 +78,14 @@ function openDeck(app, control, dismiss) {
         detail(ui, content.inset(12, 0), model.error || reason || 'Preview   /   X to confirm', reason ? 'warn' : 'fg', SIZE.sm);
         return;
       }
+      const interrupted = !running && run && run.state !== 'succeeded' && !model.selected;
       const title = !choice && run ? words(run.state).toUpperCase() : running ? (run.step || 1) + '/' + run.total + '   ' + (focus?.label || run.name)
-        : focus?.object_name || words(context?.state || 'Nearby actions');
-      ui.text(title, top.x + 12, top.cy + 2, {size: SIZE.lg, family: 'display', weight: 600, max: top.w - 212, color: ui.tone(ready ? 'primary' : 'fg')});
+        : (interrupted ? words(run.state).toUpperCase() + '   /   ' : '') + (focus?.object_name || words(context?.state || 'Nearby actions'));
+      ui.text(title, top.x + 12, top.cy + 2, {size: SIZE.lg, family: 'display', weight: 600, max: top.w - 212, color: ui.tone(interrupted ? 'warn' : ready ? 'primary' : 'fg')});
       ui.text(tag, top.r, top.cy, {align: 'right', size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: 192});
-      const failed = run && !running && run.state !== 'succeeded';
-      const problem = model.error || (stale ? reason : '') || (failed && !model.selected && run.detail) || (!running && reason);
+      // Keep the rejection in the progress panel. A stale failure must not
+      // conceal a new recovery option or changing grip/support evidence.
+      const problem = model.error || (stale || !running ? reason : null);
       const message = running ? words(run.detail) + '   /   ' + context.detail
         : (!choice && run ? words(run.state) + '   /   ' + run.detail : context?.detail);
       detail(ui, content.inset(12, 0), problem || message, problem ? 'warn' : 'fg', SIZE.sm);

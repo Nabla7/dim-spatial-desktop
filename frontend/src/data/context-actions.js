@@ -140,7 +140,10 @@ export class ContextActions extends EventTarget {
           const menu = readMenu(msg.data);
           if (this.context?.revision !== menu.context.revision || this.context?.state !== menu.context.state)
             this.selected = this.error = null;
+          const finished = this.running && this.run.id === menu.run?.id && menu.run.state !== 'running';
           this.menu = menu; this.problem = null; this.received = performance.now();
+          if (finished && !this.inspecting && ['failed', 'timeout'].includes(this.run.state))
+            this.app.toast(this.run.detail || 'Action failed. See Routines for details.', 'warn', 7);
           if (this.owned && this.run?.id === this.owned && !this.running) this.owned = null;
         } catch (error) { this.problem = error.message; }
         this.emit();

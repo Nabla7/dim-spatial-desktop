@@ -42,6 +42,13 @@ test('the compact controls keep Arm and emergency stop available, swap safely an
   openControl(app, {compact: true});
   draw(); buttons.get('arm')();
   assert.ok(messages.includes('Lost tracking'));
+  controls.tasks.tasks[0].value = {tracker: 'sparse_global', dry_run: false, control_state: 'control'};
+  controls.contextual.context = {source: 'simulator_truth'};
+  draw();
+  assert.ok(messages.includes('sparse global  ·  Simulation'));
+  controls.tasks.tasks[0].value.dry_run = true;
+  draw();
+  assert.ok(messages.includes('sparse global  ·  Dry run'));
   panel.tools.find(t => t.id === 'size').onClick();
   draw();
   assert.ok(buttons.has('restart-stack'));
@@ -107,4 +114,43 @@ test('a scene hit previews the nearest offered point in a rotated frame, and dis
   assert.ok(!view.spots.visible && !view.anchor.visible && !view.outline.visible);
   click(hit);
   assert.equal(calls.length, 1);
+});
+
+test('Room preserves the operator view, follows a robot and yields to XR and manual changes', () => {
+  const view = Object.create(ActionView.prototype);
+  const target = {scale: 0.3, center: new THREE.Vector3(1, 2, 0.12), yaw: 0.2};
+  const stage = {target, table: {visible: true}, clipping: true, setClipping(on) { this.clipping = on; }};
+  const size = new THREE.Box3(new THREE.Vector3(-0.2, -0.3, 0), new THREE.Vector3(0.2, 0.3, 1.5));
+  const layers = {framed: true, follow: null, autoFollow: true, emit() {}, robotModel: () => ({bounds: () => size}),
+    setFollow(on) { this.follow = on ? 'base' : null; this.autoFollow = false; }};
+  const model = {available: true, stale: true, emit() {}};
+  Object.assign(view, {model, layers, app: {stage, xr: {}}, active: true, anchor: {}, outline: {}});
+  view.widen(true);
+  assert.equal(layers.follow, 'base');
+  assert.equal(stage.table.visible, false);
+  assert.equal(stage.clipping, false);
+  assert.ok(target.scale > 0.3 && target.center.z > 0.12);
+  target.center.x = 2.4; target.yaw = 1.7;
+  view.app.xr.presenting = true;
+  view.update(0.01);
+  assert.equal(stage.clipping, true);
+  assert.equal(stage.table.visible, true);
+  assert.equal(target.scale, 0.3);
+  assert.equal(target.center.z, 0.12);
+  assert.equal(layers.follow, null);
+  assert.equal(layers.autoFollow, true);
+  assert.equal(target.center.x, 1);
+  assert.equal(target.yaw, 0.2);
+  assert.equal(view.canWiden, false);
+  view.app.xr.presenting = false;
+  view.widen(true);
+  layers.setFollow(false);
+  target.scale = 0.4;
+  target.yaw = -0.5;
+  target.center.z = 0.15;
+  view.widen(false);
+  assert.equal(target.scale, 0.4);
+  assert.equal(target.center.z, 0.15);
+  assert.equal(target.yaw, -0.5);
+  assert.equal(layers.autoFollow, false);
 });

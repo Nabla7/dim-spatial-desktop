@@ -379,8 +379,10 @@ export function openControl(app, {compact = false} = {}) {
       const task = controls.tasks.tasks.find(t => t.error || t.value?.fault_reason) || controls.tasks.tasks[0];
       const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || controls.blocked;
       const mode = task?.value?.control_state || task?.value?.state;
-      const output = task?.value?.dry_run === undefined ? '' : task.value.dry_run ? 'Dry run' : 'Live output';
-      const hints = [mode && words(mode).toUpperCase(), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
+      const tracker = typeof task?.value?.tracker === 'string' ? words(task.value.tracker) : '';
+      const output = task?.value?.dry_run === undefined ? '' : task.value.dry_run ? 'Dry run'
+        : controls.contextual.context?.source === 'simulator_truth' ? 'Simulation' : 'Live output';
+      const hints = [tracker || (mode && words(mode).toUpperCase()), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
       const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
       ui.wrap(fault || info, content, {size: SIZE.xs, color: ui.tone(fault ? 'danger' : 'fg'), maxLines: 2});
       return;

@@ -70,6 +70,55 @@ export class ActionView {
     this.layers.saveChoices();
   }
 
+  // A wider desktop view keeps the room around the followed robot. Each
+  // setting goes back only if it still has the value this view selected.
+  get canWiden() {
+    const {stage, xr} = this.app;
+    return this.active && this.layers.framed && !this.model.inspecting &&
+      !stage.lifeSize && !xr?.presenting && !xr?.native;
+  }
+
+  widen(on) {
+    if (on === !!this.room) return;
+    const {stage} = this.app, {target, table} = stage;
+    if (on) {
+      if (!this.canWiden) return;
+      const bounds = this.layers.robotModel()?.bounds?.();
+      if (!bounds || bounds.isEmpty()) return;
+      const size = bounds.getSize(new THREE.Vector3());
+      const height = Math.max(size.z, 0.6);
+      if (![height, size.x, size.y].every(Number.isFinite)) return;
+      const scale = 0.96 / Math.max(height, size.x, size.y, 1);
+      const z = target.center.z + 0.47 * height;
+      this.room = {priorScale: target.scale, floor: target.center.z, table: table.visible,
+        clip: stage.clipping, scale, z, follow: this.layers.follow, autoFollow: this.layers.autoFollow,
+        center: target.center.clone(), yaw: target.yaw};
+      if (!this.layers.follow) {
+        this.layers.setFollow(true);
+        this.room.lock = this.layers.follow;
+      }
+      target.scale = scale; target.center.z = z;
+      table.visible = false;
+      stage.setClipping(false);
+    } else {
+      const room = this.room;
+      if (target.scale === room.scale && !stage.lifeSize) target.scale = room.priorScale;
+      if (target.center.z === room.z) target.center.z = room.floor;
+      if (room.lock && this.layers.follow === room.lock && !stage.lifeSize) {
+        // Manual orbit, map dragging or a new follow target takes precedence.
+        this.layers.follow = room.follow;
+        this.layers.autoFollow = room.autoFollow;
+        target.center.x = room.center.x; target.center.y = room.center.y;
+        target.yaw = room.yaw;
+        this.layers.emit();
+      }
+      if (!stage.lifeSize) table.visible = room.table;
+      if (!stage.clipping && room.clip) stage.setClipping(true);
+      this.room = null;
+    }
+    this.model.emit();
+  }
+
   focus() {
     for (const layer of this.layers.list()) {
       if (this.saved.has(layer)) continue;
@@ -82,6 +131,7 @@ export class ActionView {
   }
 
   set(on) {
+    if (!on) this.widen(false);
     this.active = on;
     const stage = this.app.stage;
     if (on) {
@@ -187,12 +237,13 @@ export class ActionView {
     const {model, layers, anchor} = this, {stage} = this.app;
     anchor.visible = this.outline.visible = false;
     if (this.spots) this.spots.visible = false;
+    if (this.room && (!this.canWiden || !model.available || stage.clipping)) this.widen(false);
     if (!model.available || model.inspecting || model.stale) return;
     const context = model.context, tf = layers.tf;
     if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
       // Soft three-quarter chase angle. Ignore the small side-to-side swing
       // of a walking base. Orbiting or grabbing the stage ends follow.
-      if (!this.viewScale && layers.framed) {
+      if (!this.viewScale && layers.framed && !this.room) {
         const map = stage.target.scale, size = layers.robotModel()?.bounds?.()?.getSize(new THREE.Vector3());
         if (size && Number.isFinite(size.z) && size.z > 0) {
           const limit = stage.volume * 0.85 / Math.max(size.x, size.y, size.z);
@@ -230,9 +281,9 @@ export class ActionView {
     const ready = !active && !model.reason(target);
     const distance = far && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
     this.draw(far ? target.object_name + distance : ready ? 'X   ' + target.label : target.object_name, ready);
-    const width = THREE.MathUtils.clamp(0.23 / scale, 0.35, 1.1);
+    const width = THREE.MathUtils.clamp((this.room ? 0.34 : 0.25) / scale, 0.35, 1.1);
     this.badge.scale.set(width, width * 144 / 512, 1);
-    this.badge.position.z = far ? 0.045 / scale : 0.23;
+    this.badge.position.z = far ? 0.045 / scale : this.room ? 0.27 : 0.23;
     this.ring.position.z = 0.018;
     this.ring.visible = !far;
     this.arrow.visible = far;

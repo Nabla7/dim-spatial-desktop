@@ -90,8 +90,11 @@ export class App extends EventTarget {
     this.controls = new Controls(this);
     this.actionView = new ActionView(this);
     this.replay = new Replay(this);
+    // Restore the live framing before replay or scene inspection captures it.
+    this.replay.addEventListener('open', () => this.actionView.widen(false));
     this.replayScene = new ReplayScene(this);
     this.scenes = new Scenes(this);
+    this.scenes.addEventListener('open', () => this.actionView.widen(false));
     this.sceneView = new SceneView(this);
     this.episodes = new Episodes(this);
     // One thing has the table: an episode that opens takes it from a scene.
@@ -119,17 +122,24 @@ export class App extends EventTarget {
     watchScenes(this);
     watchScreens(this);
     watchRecord(this);
-    watchActions(this, () => { if (!this.dock.has('control')) openControl(this, {compact: true}); });
+    const showControl = () => { if (!this.dock.has('control')) openControl(this, {compact: true}); };
+    watchActions(this, showControl);
     this.reopen();
     this.blueprint.start();
-    // The left side shows what matters now: the catalog while nothing runs, the modules once something does.
+    // An interactive run starts with its disarmed controls. Leave room for
+    // the robot, and preserve the ordinary module view on other blueprints.
     let wasRunning = null;
     this.blueprint.addEventListener('change', () => {
       const running = this.blueprint.phase === 'running' || this.blueprint.phase === 'starting';
       if (running === wasRunning) return;
       // Not over a replay or a scene: its panel has the left side until the user opens something else there.
       if (!this.dock.has('replay') && !this.dock.has('scenes') && (wasRunning === null || !this.dock.entries.get(running ? 'launcher' : 'modules')?.free)) {
-        if (running && !this.dock.has('modules')) openModules(this);
+        if (running && !this.dock.has('modules')) {
+          if (this.controls.contextual.available) {
+            if (this.dock.has('launcher')) this.dock.close('launcher');
+            showControl();
+          } else openModules(this);
+        }
         if (!running && !this.dock.has('launcher')) openLauncher(this);
       }
       if (wasRunning !== null) this.toast(running ? `${this.blueprint.name} is starting` : `${this.blueprint.name || 'Blueprint'} stopped`, running ? 'ok' : 'warn');
