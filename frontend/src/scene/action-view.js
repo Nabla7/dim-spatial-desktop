@@ -88,10 +88,11 @@ export class ActionView {
       const size = bounds.getSize(new THREE.Vector3());
       const height = Math.max(size.z, 0.6);
       if (![height, size.x, size.y].every(Number.isFinite)) return;
-      const scale = 0.96 / Math.max(height, size.x, size.y, 1);
+      const span = Math.max(height, size.x, size.y, 1);
+      const scale = 0.96 / span;
       const z = target.center.z + 0.47 * height;
       this.room = {priorScale: target.scale, floor: target.center.z, table: table.visible,
-        clip: stage.clipping, scale, z, follow: this.layers.follow, autoFollow: this.layers.autoFollow,
+        clip: stage.clipping, scale, span, z, follow: this.layers.follow, autoFollow: this.layers.autoFollow,
         center: target.center.clone(), yaw: target.yaw};
       if (!this.layers.follow) {
         this.layers.setFollow(true);
@@ -117,6 +118,22 @@ export class ActionView {
       this.room = null;
     }
     this.model.emit();
+  }
+
+  // A chase camera can end up outside a window or behind a wall. Cut
+  // through the foreground in the world pass only. Hold enough depth for
+  // the followed model even while zooming. Pointer and HUD rays still use
+  // the original camera. The two projections differ only in depth.
+  worldCamera(camera) {
+    if (!this.room || !this.layers.follow) return camera;
+    const {root, view} = this.app.stage;
+    const near = camera.position.distanceTo(root.position) - 0.72 * this.room.span * view.scale;
+    if (near <= camera.near) return camera;
+    const cut = this.cutaway ??= new THREE.PerspectiveCamera();
+    cut.copy(camera, false);
+    cut.near = near;
+    cut.updateProjectionMatrix();
+    return cut;
   }
 
   focus() {

@@ -345,7 +345,7 @@ export class App extends EventTarget {
     const {renderer, scene, camera, dock} = this;
     const shown = dock.hud.visible;
     dock.hud.visible = false;
-    renderer.render(scene, camera);
+    renderer.render(scene, this.actionView.worldCamera(camera));
     if (!shown) return;   // the viewer put the panels away
     const rest = scene.children.filter(child => child !== camera && child.visible);
     for (const child of rest) child.visible = false;
