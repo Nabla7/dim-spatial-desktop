@@ -340,6 +340,11 @@ export class Controls extends EventTarget {
         void this.contextual.start(this.contextual.choice, this.contextual.context.revision);
         return;
       }
+      if ((code === 'Comma' || code === 'Period') && this.contextual.samples.length > 1) {
+        event.preventDefault();
+        this.contextual.nudge(code === 'Comma' ? -1 : 1);
+        return;
+      }
       if (code === 'BracketLeft' || code === 'BracketRight') {
         event.preventDefault();
         this.contextual.cycle(code === 'BracketLeft' ? -1 : 1);

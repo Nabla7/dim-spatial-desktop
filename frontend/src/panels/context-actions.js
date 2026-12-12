@@ -1,6 +1,6 @@
 // The deck gives the next available move. The panel is an editor and a
 // monitor for the very same choices, including the ones that are blocked.
-import {preview, sameStep} from '../data/context-actions.js';
+import {groupOffers, preview, regionSamples, sameStep} from '../data/context-actions.js';
 import {SIZE} from '../ui/holo.js';
 import {words} from '../util.js';
 
@@ -19,6 +19,22 @@ function observe(app, panel) {
   const timer = setInterval(() => { if (app.controls.contextual.stale) update(); }, 350);
   panel.signal.addEventListener('abort', () => clearInterval(timer), {once: true});
   panel.minInterval = 75;
+}
+
+// A target is a real choice from the provider. No interpolation between
+// samples: gaps and blocked positions must stay apparent while scrubbing.
+function drawSamples(ui, row, points, selected, id, choose, live = true) {
+  const count = points.length, index = points.findIndex(o => sameStep(o, selected));
+  if (count < 2 || index < 0) return;
+  const w = row.w / count;
+  for (const [i, p] of points.entries()) {
+    const active = i === index, blocked = live && p.reason;
+    const h = active ? row.h * 0.88 : row.h * 0.4;
+    ui.ctx.fillStyle = ui.tone(blocked ? 'warn' : 'primary', active ? 1 : blocked ? 0.18 : 0.44);
+    ui.ctx.fillRect(row.x + i * w + 1, row.cy - h / 2, Math.max(w - 3, 1), h);
+  }
+  const set = x => choose(points[Math.max(0, Math.min(count - 1, Math.floor((x - row.x) / w)))]);
+  ui.region(row, {id, onDown: set, onDrag: set});
 }
 
 function openDeck(app, control, dismiss) {
@@ -47,12 +63,19 @@ function openDeck(app, control, dismiss) {
         ui.button(button, (ready ? 'X    ' : '') + label, () => model.start(choice, revision),
           {id: choice ? 'act:' + key(choice) + ':' + revision : 'none', enabled: ready, on: ready, size: SIZE.md});
       }
-      if (!running && choices.length > 1) {
+      if (!running && (choices.length > 1 || !choices.includes(choice) && choices.length)) {
         const index = choices.indexOf(choice);
         ui.button(content.cutRight(108, 12), (index + 1) + ' / ' + choices.length,
           () => model.cycle(1), {id: 'cycle', size: SIZE.sm, sub: '[   ]  Cycle'});
       }
       const top = content.cutTop(39);
+      const points = running || stale ? [] : model.samples;
+      if (points.length > 1 && points.includes(choice)) {
+        detail(ui, top.cutLeft(185, 8), ',  .    Adjust spot', 'fg');
+        drawSamples(ui, top, points, choice, 'spot:' + revision, o => model.choose(o, revision));
+        detail(ui, content.inset(12, 0), model.error || reason || 'Preview   /   X to confirm', reason ? 'warn' : 'fg', SIZE.sm);
+        return;
+      }
       const title = !choice && run ? words(run.state).toUpperCase() : running ? (run.step || 1) + '/' + run.total + '   ' + (focus?.label || run.name)
         : focus?.object_name || words(context?.state || 'Nearby actions');
       ui.text(title, top.x + 12, top.cy + 2, {size: SIZE.lg, family: 'display', weight: 600, max: top.w - 212, color: ui.tone(ready ? 'primary' : 'fg')});
@@ -125,20 +148,28 @@ function drawNearby(ui, box, model) {
     const button = row.cutRight(115, 10);
     if (selected) ui.button(button, 'X   RUN', () => model.start(offer, context.revision),
         {id: 'run:' + key(offer) + ':' + context.revision, enabled: !reason, on: !reason, size: SIZE.sm});
-    else ui.button(button, 'SELECT', () => model.choose(offer), {id: 'choose:' + key(offer), size: SIZE.sm});
+    else ui.button(button, 'SELECT', () => model.choose(offer, context.revision), {id: 'choose:' + key(offer), size: SIZE.sm});
     const label = offer.label + '   /   ' + offer.object_name;
     const sub = [distance(offer), offer.reason || reason || 'Ready'].filter(Boolean).join('    ');
-    ui.button(row, label, () => model.choose(offer), {id: 'focus:' + key(offer), sub, align: 'left', size: SIZE.sm,
+    ui.button(row, label, () => model.choose(offer, context.revision), {id: 'focus:' + key(offer), sub, align: 'left', size: SIZE.sm,
       tone: selected ? 'primary' : 'muted'});
   }
-  const next = choice && context.offers.filter(o => o.requires.includes(choice.produces) && !sameStep(o, choice));
+  const points = model.samples;
+  if (points.length > 1 && points.includes(choice)) {
+    box.cutTop(10);
+    ui.heading(box.cutTop(32, 5), 'Select a spot', 'PREVIEW  /  ,  .');
+    drawSamples(ui, box.cutTop(45, 6), points, choice, 'area:' + context.revision, o => model.choose(o, context.revision));
+    detail(ui, box.cutTop(32, 8), points[0].label + '    →    ' + points.at(-1).label, 'fg');
+  }
+  const next = choice && groupOffers(context.offers.filter(o => o.requires.includes(choice.produces) && !sameStep(o, choice)));
   if (next?.length) {
     box.cutTop(14);
     ui.heading(box.cutTop(34, 8), 'After ' + choice.label, 'RECHECK ON ARRIVAL');
     for (const offer of next) {
       const row = box.cutTop(37, 4);
       detail(ui, row.cutRight(175, 8), offer.object_name, 'muted');
-      detail(ui, row, offer.label, 'fg', SIZE.sm);
+      const count = regionSamples(context.offers, offer).length;
+      detail(ui, row, count > 1 ? words(offer.verb) + '   /   ' + count + ' spots' : offer.label, 'fg', SIZE.sm);
     }
   }
 }
@@ -176,15 +207,24 @@ function drawBuilder(ui, box, model, draft, save) {
       {id: 'undo', icon: 'minus', size: SIZE.sm, enabled: !draft.saving});
     const number = row.cutLeft(49, 5);
     detail(ui, number, String(i + 1).padStart(2, '0'), 'primary', SIZE.md);
-    if (options.length > 1) ui.button(row.cutRight(112, 10), 'TARGET', () => {
-      steps[i] = step(options[(options.indexOf(item) + 1) % options.length]); draft.saved = '';
-    }, {id: 'target:' + i, size: SIZE.xs, enabled: !draft.saving});
+    const alternatives = groupOffers(options, item);
+    const change = o => { if (!draft.saving) { steps[i] = step(o); draft.saved = ''; } };
+    if (alternatives.length > 1) ui.button(row.cutRight(112, 10), 'TARGET', () =>
+      change(alternatives[(alternatives.indexOf(item) + 1) % alternatives.length]),
+      {id: 'target:' + i, size: SIZE.xs, enabled: !draft.saving});
+    const points = regionSamples(options, item);
+    if (points.length > 1) {
+      const area = box.cutTop(50, 8);
+      detail(ui, area.cutLeft(130, 10), 'Drag spot');
+      drawSamples(ui, area, points, item, 'spot:' + i, change, false);
+    }
     detail(ui, row, item ? item.label + '  /  ' + item.object_name : key(steps[i]), item ? 'fg' : 'warn', SIZE.sm);
   }
   if (reason) detail(ui, box.cutTop(30), reason, 'warn');
   if (next.length) ui.heading(box.cutTop(37, 8), steps.length ? 'Then' : 'Start with');
-  for (const offer of next) {
-    ui.button(box.cutTop(55, 6), offer.label + '    /    ' + offer.object_name,
+  for (const offer of groupOffers(next)) {
+    const label = regionSamples(next, offer).length > 1 ? words(offer.verb) + ' at a spot' : offer.label;
+    ui.button(box.cutTop(55, 6), label + '    /    ' + offer.object_name,
       () => { steps.push(step(offer)); draft.saved = ''; }, {id: 'add:' + key(offer), size: SIZE.sm, align: 'left', icon: 'plus', enabled: !draft.saving});
   }
   const enabled = !reason && !model.stale && steps.length && draft.name.trim() && !draft.saving;

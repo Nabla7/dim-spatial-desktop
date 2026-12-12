@@ -27,16 +27,47 @@ export const sameStep = (a, b) => !!a && !!b && a.verb === b.verb && a.target ==
 const validStep = s => typeof s?.verb === 'string' && typeof s.target === 'string';
 const validSteps = steps => Array.isArray(steps) && steps.length > 0 && steps.length <= 16 && steps.every(validStep);
 
+const coords = (value, n) => Array.isArray(value) && value.length === n && value.every(Number.isFinite);
+function validGeometry(offer) {
+  if (offer.region != null && (!offer.region || typeof offer.region !== 'string')) return false;
+  if (offer.region || offer.footprint != null) {
+    if (!coords(offer.position, 3)) return false;
+  }
+  const points = offer.footprint;
+  return points == null || (Array.isArray(points) && points.length >= 3 && points.length <= 32 && points.every(p => coords(p, 2)));
+}
+
+// One row per authored region. The actual command always names a specific
+// sample. Keep an explicit selection even when new evidence blocks it.
+export const regionSamples = (offers, focus) => focus?.region
+  ? offers.filter(o => o.region === focus.region && o.verb === focus.verb) : [];
+
+export function groupOffers(offers, selected = null) {
+  const groups = new Set(), result = [];
+  for (const offer of offers) {
+    if (!offer.region) { result.push(offer); continue; }
+    const key = offer.verb + ':' + offer.region;
+    if (groups.has(key)) continue;
+    const points = regionSamples(offers, offer);
+    groups.add(key);
+    // Endpoints are convenient when moving something back and forth.
+    result.push(points.find(o => sameStep(o, selected))
+      || [points[0], points.at(-1), ...points].find(o => !o.reason) || offer);
+  }
+  return result;
+}
+
 export function readMenu(data) {
   const menu = JSON.parse(data), c = menu?.context;
   if (menu?.version !== 2) throw Error('Unsupported action menu');
   if (menu.error) throw Error(String(menu.error));
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
-      || !c.offers.every(o => validStep(o) && Array.isArray(o.requires) && o.requires.length
+      || !c.offers.every(o => validStep(o) && validGeometry(o) && Array.isArray(o.requires) && o.requires.length
         && o.requires.every(v => typeof v === 'string')
         && [o.label, o.object_name, o.produces].every(v => typeof v === 'string'))
       || !Array.isArray(menu.routines) || !menu.routines.every(r => r?.version === 1 && r.id && r.name && validSteps(r.steps))
       || (menu.run && (!menu.run.id || !validSteps(menu.run.steps)))) throw Error('Invalid action menu');
+  if (new Set(c.offers.map(o => o.verb + ':' + o.target)).size !== c.offers.length) throw Error('Ambiguous action targets');
   return menu;
 }
 
@@ -71,10 +102,13 @@ export class ContextActions extends EventTarget {
   get running() { return this.run?.state === 'running'; }
   get inspecting() { return this.app.replay?.active || this.app.scenes?.active; }
   get stale() { return !this.menu || !!this.problem || performance.now() - this.received > 1200; }
-  get choices() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
+  get options() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
+  get choices() { return groupOffers(this.options, this.selected); }
+  get samples() { return regionSamples(this.options, this.choice); }
   get choice() {
     const options = this.choices;
-    return options.find(o => sameStep(o, this.selected)) || options.find(o => !o.reason) || options[0];
+    if (this.selected) return options.find(o => sameStep(o, this.selected)) || this.selected;
+    return options.find(o => !o.reason) || options[0];
   }
 
   discover(modules) {
@@ -104,7 +138,8 @@ export class ContextActions extends EventTarget {
         if (key !== this.provider?.port.key || this.runId !== runId || !bus.live) return;
         try {
           const menu = readMenu(msg.data);
-          if (this.context?.revision !== menu.context.revision) this.selected = this.error = null;
+          if (this.context?.revision !== menu.context.revision || this.context?.state !== menu.context.state)
+            this.selected = this.error = null;
           this.menu = menu; this.problem = null; this.received = performance.now();
           if (this.owned && this.run?.id === this.owned && !this.running) this.owned = null;
         } catch (error) { this.problem = error.message; }
@@ -114,14 +149,23 @@ export class ContextActions extends EventTarget {
     this.emit();
   }
 
-  choose(offer) {
-    if (this.pending || this.running || !this.choices.some(item => sameStep(item, offer))) return;
-    this.selected = offer; this.error = null; this.emit();
+  choose(offer, revision = this.context?.revision) {
+    if (this.pending || this.running || this.stale || revision !== this.context?.revision) return;
+    const current = this.options.find(item => sameStep(item, offer));
+    if (!current) return;
+    this.selected = current; this.error = null; this.emit();
+  }
+
+  nudge(direction) {
+    const points = this.samples, index = points.indexOf(this.choice);
+    if (index >= 0 && points[index + direction]) this.choose(points[index + direction]);
   }
 
   cycle(direction) {
     const choices = this.choices;
-    if (choices.length > 1) this.choose(choices[(choices.indexOf(this.choice) + direction + choices.length) % choices.length]);
+    if (!choices.length) return;
+    const index = choices.indexOf(this.choice);
+    this.choose(index < 0 ? choices[0] : choices[(index + direction + choices.length) % choices.length]);
   }
 
   reason(offer = this.choice, revision = this.context?.revision) {
@@ -134,7 +178,7 @@ export class ContextActions extends EventTarget {
     if (this.owned && this.run?.id !== this.owned) return 'Waiting for the accepted action';
     if (!offer) return this.context.detail || 'No action here';
     if (revision !== this.context.revision) return 'Selection expired';
-    const current = this.choices.find(o => sameStep(o, offer));
+    const current = this.options.find(o => sameStep(o, offer));
     if (!current) return 'Action unavailable here';
     if (current.reason) return current.reason;
     if (!c.armed) return 'Arm in Control';

@@ -2,7 +2,7 @@
 // renderer. The original layer selection comes back on exit. Manual changes
 // in Layers take precedence over this view.
 import * as THREE from 'three';
-import {sameStep} from '../data/context-actions.js';
+import {regionSamples, sameStep} from '../data/context-actions.js';
 
 const delta = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -29,6 +29,12 @@ export class ActionView {
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.126, 0.134, 64),
       new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, transparent: true, opacity: 0.78, side: THREE.DoubleSide}));
     this.ring.renderOrder = 16; this.anchor.add(this.ring);
+    this.outline = new THREE.LineLoop(new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({depthWrite: false, depthTest: false, transparent: true}));
+    this.outline.renderOrder = 16;
+    this.outline.visible = false;
+    this.anchor.add(this.outline);
+    this.spots = null;
     // Keep an off-table cue inside the hexagon, pointing along the actual
     // displacement in the current TF root. A cue never changes a target.
     const tip = new THREE.Shape();
@@ -117,9 +123,70 @@ export class ActionView {
     this.texture.needsUpdate = true;
   }
 
+  preview(target, pose, ready) {
+    const {app, model, outline} = this;
+    const points = regionSamples(model.options, target);
+    const colors = app.theme.three;
+    if (target.footprint) {
+      // The vertices are offsets in the provider's frame, not screen pixels.
+      const shape = JSON.stringify(target.footprint);
+      if (this.shape !== shape) {
+        this.shape = shape;
+        outline.geometry.dispose();
+        outline.geometry = new THREE.BufferGeometry().setFromPoints(
+          target.footprint.map(([x, y]) => new THREE.Vector3(x, y, 0.015)));
+      }
+      outline.quaternion.setFromRotationMatrix(pose);
+      outline.material.color.copy(target.reason ? colors.warn : ready ? colors.primary : colors.fg);
+      outline.visible = true;
+      this.ring.visible = false;
+    }
+    if (!app.dock.has('context:deck') || !points.includes(target) || points.length < 2) return;
+    if (!this.spots || this.spots.instanceMatrix.count < points.length) {
+      if (this.spots) {
+        app.pointers.unpick(this.spots);
+        this.spots.removeFromParent();
+        this.spots.geometry.dispose(); this.spots.material.dispose(); this.spots.dispose();
+      }
+      const dots = this.spots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.012, 16),
+        new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, side: THREE.DoubleSide, transparent: true}),
+        points.length);
+      dots.renderOrder = 16;
+      this.layers.root.add(dots);
+      app.pointers.pick(dots, {onClick: hit => {
+        if (!dots.visible || model.inspecting || model.stale) return;
+        // Neighbouring hit areas overlap. Choose the closest actual centre.
+        const cursor = dots.worldToLocal(hit.point.clone());
+        const matrix = new THREE.Matrix4(), pos = new THREE.Vector3();
+        let best = Infinity, index;
+        for (let i = 0; i < dots.count; i++) {
+          dots.getMatrixAt(i, matrix);
+          const d = pos.setFromMatrixPosition(matrix).distanceToSquared(cursor);
+          if (d < best) { best = d; index = i; }
+        }
+        model.choose(this.points[index], this.revision);
+      }});
+    }
+    const dots = this.spots;
+    this.points = points; this.revision = model.context.revision;
+    dots.count = points.length;
+    const matrix = new THREE.Matrix4();
+    for (const [i, p] of points.entries()) {
+      const [x, y, z] = p.position;
+      matrix.makeTranslation(x, y, z + 0.018).premultiply(pose);
+      if (p === target) matrix.scale(new THREE.Vector3(1.7, 1.7, 1));
+      dots.setMatrixAt(i, matrix);
+      dots.setColorAt(i, p.reason ? colors.warn : p === target ? colors.fg : colors.primary);
+    }
+    dots.instanceMatrix.needsUpdate = dots.instanceColor.needsUpdate = true;
+    dots.computeBoundingSphere();
+    dots.visible = true;
+  }
+
   update(dt) {
     const {model, layers, anchor} = this, {stage} = this.app;
-    anchor.visible = false;
+    anchor.visible = this.outline.visible = false;
+    if (this.spots) this.spots.visible = false;
     if (!model.available || model.inspecting || model.stale) return;
     const context = model.context, tf = layers.tf;
     if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
@@ -169,6 +236,8 @@ export class ActionView {
     this.ring.position.z = 0.018;
     this.ring.visible = !far;
     this.arrow.visible = far;
+    if (!far && !model.running && !model.pending && (target.footprint || target.region) && model.options.includes(target))
+      this.preview(target, pose, ready);
     anchor.visible = true;
   }
 }

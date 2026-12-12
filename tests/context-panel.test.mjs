@@ -64,7 +64,7 @@ test('the cue follows the measured transform, points to distant targets and clea
   const tf = {root: 'map', knows: () => true, rootOf: () => 'map', lookup: () => pose};
   const stage = {view: {center: viewCenter, scale: 0.4}, clipping: true, radius: 0.5};
   Object.assign(view, {model, layers: {tf}, app: {stage}, draw() {}, active: true,
-    anchor: new THREE.Group(), badge: new THREE.Sprite(), arrow: new THREE.Mesh(), ring: new THREE.Mesh()});
+    outline: new THREE.LineLoop(), anchor: new THREE.Group(), badge: new THREE.Sprite(), arrow: new THREE.Mesh(), ring: new THREE.Mesh()});
   view.update(0.01);
   assert.ok(view.arrow.visible && !view.ring.visible);
   assert.ok(Math.abs(view.arrow.rotation.z - Math.PI / 2) < 1e-6);
@@ -78,4 +78,33 @@ test('the cue follows the measured transform, points to distant targets and clea
   view.update(0.01); assert.equal(view.anchor.visible, false);
   context.current = null; tf.root = 'other';
   view.update(0.01); assert.equal(view.anchor.visible, false);
+});
+
+test('a scene hit previews the nearest offered point in a rotated frame, and disappears on expiry', () => {
+  const view = Object.create(ActionView.prototype);
+  const surface = [0,1,2].map(i=>({verb:'place', target:'rack-' + i, region:'shelf', label:'Store',
+    position:[0.1, i / 100, 0.3], footprint:[[-0.1,-0.1],[0.1,-0.1],[0,0.1]]}));
+  const context = {revision:'r3',frame_id:'rack',offers:surface};
+  const calls = [], model = {available:true, context, choice:surface[0], options:surface,
+    choose: (o,r) => calls.push([o.target,r]), reason: () => null};
+  const pose = new THREE.Matrix4().makeRotationZ(Math.PI / 2);
+  pose.setPosition(0,0.2,0);
+  const tf = {root:'base',knows:()=>true,rootOf:()=> 'base',lookup:()=>pose};
+  const root = new THREE.Group();
+  root.position.set(1,2,3); root.scale.setScalar(0.5); root.updateMatrixWorld();
+  const colors = {primary:new THREE.Color('cyan'),fg:new THREE.Color('white')};
+  let click;
+  const app = {stage:{view:{center:new THREE.Vector3(),scale:0.4},radius:1},dock:{has:()=>true},
+    theme:{three:colors}, pointers:{pick(_dots, h){click=h.onClick;}}};
+  Object.assign(view, {model, layers:{tf,root}, app, draw() {}, active:true,
+    outline:new THREE.LineLoop(),anchor:new THREE.Group(),badge:new THREE.Sprite(),arrow:new THREE.Mesh(),ring:new THREE.Mesh()});
+  view.update(0.01);
+  assert.ok(view.spots.visible && view.outline.visible && !view.ring.visible);
+  const hit = {point:root.localToWorld(new THREE.Vector3(-0.018,0.3,0.318))};
+  click(hit);
+  assert.deepEqual(calls, [['rack-2','r3']]);
+  model.stale = true; view.update(0.01);
+  assert.ok(!view.spots.visible && !view.anchor.visible && !view.outline.visible);
+  click(hit);
+  assert.equal(calls.length, 1);
 });

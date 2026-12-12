@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionProviders, preview, readMenu} from '../frontend/src/data/context-actions.js';
+import {actionProviders, groupOffers, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -146,4 +146,56 @@ test('a set-down needs a return to stance before the next pickup', t => {
   assert.equal(preview(offers, [align, pick, place, align, pick]).reason, null);
   post({...menu, context: {...menu.context, offers, state: 'set_down'}});
   assert.deepEqual(model.choices, [align]);
+});
+
+const spots = Array.from({length: 5}, (_, i) => ({...unload, target:'rack-' + i, region:'rack',
+  position: [1, i / 10, 0.8], footprint: [[-0.1,-0.1],[0.1,-0.1],[0.1,0.1],[-0.1,0.1]],
+  reason: i === 0 ? 'Too close' : null}));
+const loaded = offers => ({...menu, context: {...menu.context, state:'loaded', offers}});
+
+test('the panel, keyboard, and stored routine all bind one sample by target, never by row number', async t => {
+  const {post, controls, calls, model, x, app} = setup(t);
+  const items = [pick, unload, ...spots];
+  post(loaded(items)); controls.arm(true);
+  assert.deepEqual(groupOffers(items), [pick, unload, spots[4]]);
+  assert.deepEqual(regionSamples(items, spots[1]), spots);
+  assert.deepEqual(model.choices, [unload, spots[4]]);
+  x({code:'BracketRight'});
+  assert.equal(model.choice.target, 'rack-4');
+  x({code:'Period'}); // no wrap
+  assert.equal(model.choice.target, 'rack-4');
+  x({code:'Comma'});
+  assert.equal(model.choice.target, 'rack-3');
+  app.text.active = true; x({code:'Comma'}); app.text.active = false;
+  x({code:'Comma', repeat:true}); x({code:'Period', shiftKey:true});
+  assert.equal(model.choice.target, 'rack-3');
+  model.choose(spots[0], 'old'); assert.equal(model.choice.target, 'rack-3');
+  model.choose(spots[1], 'r1');
+  post(loaded([pick, unload, spots[4], spots[1], spots[3]]));
+  assert.equal(model.choice.target, 'rack-1');
+  assert.equal(model.reason(spots[3]), null); // different sample in a saved routine
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.deepEqual(calls.map(c=>c.kwargs), [{verb:'release',target:'rack-1',revision:'r1'}]);
+});
+
+test('missing or newly obstructed samples never silently turn into another placement', async t => {
+  const {post, controls, calls, model, x} = setup(t);
+  post(loaded(spots)); controls.arm(true);
+  model.choose(spots[2]);
+  post(loaded(spots.map((o,i) => i === 2 ? {...o, reason:'Occupied'} : o)));
+  assert.match(model.reason(), /Occupied/); x();
+  post(loaded(spots.slice(3)));
+  assert.match(model.reason(), /unavailable/); x(); await tick();
+  assert.equal(calls.length, 0);
+  x({code:'BracketRight'});
+  assert.equal(model.choice.target, 'rack-3');
+  assert.equal(model.reason(), null);
+});
+
+test('reject ambiguous placements and invalid or missing scene anchors', () => {
+  for (const offers of [[spots[0],spots[0]], [{...spots[0],position:[1,2]}],
+      [{...spots[0],position:null}], [{...spots[0],footprint:[[1,2],[null,0],[1,1]]}]]) {
+    assert.throws(() => readMenu(JSON.stringify(loaded(offers))));
+  }
 });
