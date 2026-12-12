@@ -6,6 +6,7 @@ import {gateway} from '../data/gateway.js';
 import {number, finite, findings, cameraFinding, foldLogs} from '../data/stats-model.js';
 import {drawStatsGraph} from './stats-graph.js';
 import {openModule} from './module.js';
+import {experimentView} from './stats-experiments.js';
 
 const KEEP = 90;
 const bytes = (value, suffix = '') => finite(value) ? value === 0 ? `0 B${suffix}` : formatBytes(value, suffix) : '—';
@@ -43,6 +44,7 @@ export function openStats(app) {
         }
       } catch (error) { state.logError = error.message; }
       if (state.stopped) return;
+      if (state.tab === 'experiments') experiments.refresh();
       capture();
       await new Promise(resolve => setTimeout(resolve, document.hidden ? 5000 : 2000));
     }
@@ -197,14 +199,16 @@ export function openStats(app) {
       ui.button(top.cutRight(100, 8), state.frozen ? 'LIVE' : 'FREEZE', () => { if (state.frozen) { state.frozen = null; state.frozenWindow = null; } else { state.frozenWindow = state.history.slice(); state.frozen = state.frozenWindow.at(-1); } }, {id: 'stats-freeze', size: SIZE.xs, enabled: !!s, tone: state.frozen ? 'warn' : 'primary'});
       text(ui, s ? `${state.frozen ? 'FROZEN' : 'LIVE'} ${time(s.at)} · ${state.history.length} samples` : 'Collecting diagnostics…', top.x, top.cy, top.w, state.frozen ? 'warn' : 'primary');
       if (state.frozen && state.frozenWindow?.length > 1) ui.slider(content.cutTop(30, 8), Math.max(0, state.frozenWindow.indexOf(state.frozen)), 0, state.frozenWindow.length - 1, index => { state.frozen = state.frozenWindow[Math.round(index)]; }, {id: 'stats-history', step: 1, format: index => time(state.frozenWindow[Math.round(index)].at)});
-      ui.chips(content.cutTop(36, 10), [['overview', 'OVERVIEW'], ['graph', 'GRAPH'], ['system', 'SYSTEM'], ['processes', 'WORKERS'], ['streams', 'STREAMS'], ['events', 'EVENTS']], state.tab, tab => { state.tab = tab; }, {id: 'stats-tab', size: SIZE.xs});
+      ui.chips(content.cutTop(36, 10), [['overview', 'OVERVIEW'], ['graph', 'GRAPH'], ['system', 'SYSTEM'], ['processes', 'WORKERS'], ['streams', 'STREAMS'], ['events', 'EVENTS'], ['experiments', 'EXPERIMENTS']], state.tab, tab => { state.tab = tab; if (tab === 'experiments') experiments.refresh(); }, {id: 'stats-tab', size: SIZE.xs});
+      if (state.tab === 'experiments') { experiments.draw(ui, content); return; }
       if (!s) { ui.empty(content, 'Collecting measurements…'); return; }
       if (state.tab === 'graph') { drawStatsGraph(ui, content, s, state.graph, app); return; }
       const draws = {overview: drawOverview, system: drawSystem, processes: drawProcesses, streams: drawStreams, events: drawEvents};
       ui.scroll(content, state.tab, inner => draws[state.tab](ui, inner, s));
     },
   });
-  panel.onDispose = () => { state.stopped = true; };
+  const experiments = experimentView(panel);
+  panel.onDispose = () => { state.stopped = true; experiments.close(); };
   capture(); poll();
   return app.dock.open(panel, 'right');
 }
