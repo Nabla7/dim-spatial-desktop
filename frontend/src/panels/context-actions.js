@@ -121,18 +121,16 @@ function drawNearby(ui, box, model) {
   for (const offer of visible) {
     const selected = sameStep(choice, offer), row = box.cutTop(68, 7);
     const reason = model.reason(offer, context.revision);
-    if (offer.requires === context.state) {
-      const button = row.cutRight(115, 10);
-      if (selected) ui.button(button, 'X   RUN', () => model.start(offer, context.revision),
+    const button = row.cutRight(115, 10);
+    if (selected) ui.button(button, 'X   RUN', () => model.start(offer, context.revision),
         {id: 'run:' + key(offer) + ':' + context.revision, enabled: !reason, on: !reason, size: SIZE.sm});
-      else ui.button(button, 'SELECT', () => model.choose(offer), {id: 'choose:' + key(offer), size: SIZE.sm});
-    }
+    else ui.button(button, 'SELECT', () => model.choose(offer), {id: 'choose:' + key(offer), size: SIZE.sm});
     const label = offer.label + '   /   ' + offer.object_name;
-    const sub = [distance(offer), offer.reason || (offer.requires === context.state ? reason : '') || 'Ready'].filter(Boolean).join('    ');
+    const sub = [distance(offer), offer.reason || reason || 'Ready'].filter(Boolean).join('    ');
     ui.button(row, label, () => model.choose(offer), {id: 'focus:' + key(offer), sub, align: 'left', size: SIZE.sm,
-      tone: selected ? 'primary' : 'muted', enabled: offer.requires === context.state});
+      tone: selected ? 'primary' : 'muted'});
   }
-  const next = choice && context.offers.filter(o => o.requires === choice.produces && !sameStep(o, choice));
+  const next = choice && context.offers.filter(o => o.requires.includes(choice.produces) && !sameStep(o, choice));
   if (next?.length) {
     box.cutTop(14);
     ui.heading(box.cutTop(34, 8), 'After ' + choice.label, 'RECHECK ON ARRIVAL');
@@ -171,7 +169,8 @@ function drawBuilder(ui, box, model, draft, save) {
   if (!steps.length) detail(ui, box.cutTop(42, 8), 'Pick a starting action from the list below.');
   for (let i = 0; i < steps.length; i++) {
     const item = chain[i], row = box.cutTop(50, 6), options = model.context.offers.filter(o =>
-      item && o.verb === item.verb && o.requires === item.requires && o.produces === item.produces);
+      item && o.verb === item.verb && o.produces === item.produces && o.requires.some(state => item.requires.includes(state))
+      && (i === 0 || o.requires.includes(chain[i - 1]?.produces)));
     if (i === steps.length - 1) ui.button(row.cutRight(68, 8), '', () => { steps.pop(); draft.saved = ''; },
       {id: 'undo', icon: 'minus', size: SIZE.sm, enabled: !draft.saving});
     const number = row.cutLeft(49, 5);

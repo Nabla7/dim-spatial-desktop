@@ -29,6 +29,13 @@ export class ActionView {
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.126, 0.134, 64),
       new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, transparent: true, opacity: 0.78, side: THREE.DoubleSide}));
     this.ring.renderOrder = 16; this.anchor.add(this.ring);
+    // Keep an off-table cue inside the hexagon, pointing along the actual
+    // displacement in the current TF root. A cue never changes a target.
+    const tip = new THREE.Shape();
+    tip.moveTo(0.06, 0); tip.lineTo(-0.04, 0.06); tip.lineTo(-0.01, 0);
+    tip.lineTo(-0.04, -0.06); tip.closePath();
+    this.arrow = new THREE.Mesh(new THREE.ShapeGeometry(tip), this.ring.material);
+    this.arrow.renderOrder = 16; this.anchor.add(this.arrow);
     app.theme.addEventListener('change', () => { this.last = null; });
     app.blueprint.addEventListener('modules', () => this.discover());
     // Module discovery can win the race with the first bus connection. Layers
@@ -73,6 +80,7 @@ export class ActionView {
     const stage = this.app.stage;
     if (on) {
       this.yaw = stage.target.yaw;
+      this.viewScale = null;
       this.focus();
     } else {
       for (const [layer, previous] of this.saved) {
@@ -82,6 +90,9 @@ export class ActionView {
       }
       this.saved.clear();
       if (this.layers.follow) stage.target.yaw += delta(this.yaw - stage.target.yaw);
+      if (this.viewScale && stage.target.scale === this.viewScale.focus && !stage.lifeSize)
+        stage.target.scale = this.viewScale.map;
+      this.viewScale = null;
     }
     this.layers.emit();
     this.model.emit();
@@ -114,6 +125,15 @@ export class ActionView {
     if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
       // Soft three-quarter chase angle. Ignore the small side-to-side swing
       // of a walking base. Orbiting or grabbing the stage ends follow.
+      if (!this.viewScale && layers.framed) {
+        const map = stage.target.scale, size = layers.robotModel()?.bounds?.()?.getSize(new THREE.Vector3());
+        if (size && Number.isFinite(size.z) && size.z > 0) {
+          const limit = stage.volume * 0.85 / Math.max(size.x, size.y, size.z);
+          const focus = Math.max(map, Math.min(map * 1.24, limit));
+          stage.target.scale = focus;
+          this.viewScale = {map, focus};
+        }
+      }
       const m = tf.lookup(layers.follow)?.elements;
       if (m) {
         const error = delta(-Math.atan2(m[1], m[0]) - 0.72 - stage.target.yaw);
@@ -128,13 +148,27 @@ export class ActionView {
     if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return;
     anchor.position.fromArray(pos).applyMatrix4(pose);
     const {center, scale} = stage.view;
-    if (stage.clipping && !stage.lifeSize && Math.hypot(anchor.position.x - center.x, anchor.position.y - center.y) * scale > stage.radius * 0.92) return;
+    const dx = anchor.position.x - center.x, dy = anchor.position.y - center.y;
+    const limit = stage.radius * 0.76 / scale, range = Math.hypot(dx, dy);
+    const far = stage.clipping && !stage.lifeSize && range > limit;
+    // The deck shows progress. Keep the grasp, placement and feet unobscured.
+    if (active && !far) return;
+    if (far) {
+      if (!this.active) return;
+      anchor.position.set(center.x + dx * limit / range, center.y + dy * limit / range, center.z);
+      this.arrow.rotation.z = Math.atan2(dy, dx);
+      this.arrow.scale.setScalar(0.45 / scale);
+      this.arrow.position.z = 0.005 / scale;
+    }
     const ready = !active && !model.reason(target);
-    this.draw(ready ? 'X   ' + target.label : target.object_name, ready);
+    const distance = far && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
+    this.draw(far ? target.object_name + distance : ready ? 'X   ' + target.label : target.object_name, ready);
     const width = THREE.MathUtils.clamp(0.23 / scale, 0.35, 1.1);
     this.badge.scale.set(width, width * 144 / 512, 1);
-    this.badge.position.z = 0.12;
+    this.badge.position.z = far ? 0.045 / scale : 0.23;
     this.ring.position.z = 0.018;
+    this.ring.visible = !far;
+    this.arrow.visible = far;
     anchor.visible = true;
   }
 }

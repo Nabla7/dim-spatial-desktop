@@ -119,7 +119,7 @@ export class App extends EventTarget {
     watchScenes(this);
     watchScreens(this);
     watchRecord(this);
-    watchActions(this, () => { if (!this.dock.has('control')) openControl(this); });
+    watchActions(this, () => { if (!this.dock.has('control')) openControl(this, {compact: true}); });
     this.reopen();
     this.blueprint.start();
     // The left side shows what matters now: the catalog while nothing runs, the modules once something does.

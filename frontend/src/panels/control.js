@@ -12,7 +12,7 @@ import {openActions} from './context-actions.js';
 import {openArmCalibration} from './arm-calibration.js';
 import {openModule} from './module.js';
 
-export function openControl(app) {
+export function openControl(app, {compact = false} = {}) {
   const id = 'control';
   if (app.dock.has(id)) { app.dock.close(id); return; }
   const controls = app.controls, state = {tab: null, jointTarget: null, pad: [0, 0], results: {}, targets: {}, asking: null, restartAt: null, restarting: false};
@@ -350,51 +350,82 @@ export function openControl(app) {
     return y - inner.y;
   }
 
-  const panel = app.panel({
-    id, title: 'Control', glyph: 'robot', width: 0.46, height: app.dock.sideHeight(0.66), onClose: () => app.dock.close(id),
-    draw(ui, content) {
-      const armed = controls.armed;
-      panel.tools = controls.contextual.available ? [{id: 'routines', label: 'ROUTINES', onClick: () => openActions(app)}] : [];
-      panel.tag = controls.estopLatched ? 'E-STOP' : armed ? 'ARMED' : 'INPUTS OFF';
-      if (!armed) state.targets = {};
-      if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
-      const top = content.cutTop(52, 12);
-      ui.button(top.cutRight(150, 10), 'E-STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true});
-      ui.button(top, armed ? 'ARMED · press to disable input' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
-      if (controls.estopStatus) {
-        const used = ui.wrap(controls.estopStatus, new Rect(content.x, content.y, content.w, 0), {size: SIZE.xs, color: ui.tone('danger'), maxLines: 4});
-        content.cutTop(used + 8, 0);
-      }
-      const confirmingRestart = state.restartAt !== null && performance.now() - state.restartAt < 3000;
-      if (confirmingRestart) panel.invalidate();
-      ui.button(content.cutTop(38, 10), state.restarting ? 'RESTARTING…' : confirmingRestart ? 'CONFIRM RESTART' : 'RESTART STACK', restart,
-        {id: 'restart-stack', tone: 'warn', size: SIZE.xs, enabled: !state.restarting && app.blueprint.phase === 'running'});
-      if (!controls.any) { ui.empty(content, 'This blueprint reads no command streams and has no simple RPCs.'); return; }
-      if (controls.statuses.length) drawStatus(ui, content);
-      const tabs = [
-        ['tasks', 'TASKS', controls.tasks.providers.length],
-        ['headset', 'HEADSET', controls.xr.available ? 1 : 0],
-        ['navigate', 'NAVIGATE', controls.goals.length], ['drive', 'DRIVE', controls.drives.length],
-        ['set', 'SET', controls.numbers.length + controls.switches.length],
-        ['joints', 'JOINTS', controls.joints.length], ['actions', 'ACTIONS', controls.actions.length],
-      ].filter(([, , count]) => count > 0);
-      if (!tabs.length) {
-        ui.button(content.cutTop(58), 'Nearby actions and routines', () => openActions(app), {id: 'context', icon: 'play'}); return;
-      }
-      if (!tabs.some(([key]) => key === state.tab)) state.tab = tabs[0][0];
-      ui.chips(content.cutTop(36, 12), tabs.map(([key, label, count]) => [key, `${label} ${count}`]), state.tab, tab => { state.tab = tab; }, {id: 'tab', size: SIZE.xs});
-      if (state.tab !== 'joints') controls.watchJoints(false);
-      if (state.tab === 'tasks') ui.scroll(content, 'tasks', inner => drawTasks(ui, inner));
-      else if (state.tab === 'headset') ui.scroll(content, 'headset', inner => drawHeadset(ui, inner));
-      else if (state.tab === 'drive') drawDrive(ui, content);
-      else if (state.tab === 'joints') drawJoints(ui, content);
-      else ui.scroll(content, state.tab, inner => state.tab === 'navigate' ? drawNavigate(ui, inner) : state.tab === 'set' ? drawSet(ui, inner) : drawActions(ui, inner));
-    },
-  });
-  for (const type of ['change', 'drive', 'joints', 'status']) controls.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});
-  app.xr.addEventListener('change', () => panel.invalidate(), {signal: panel.signal});
+  // Keep the shared input owner and stop button in view during a routine.
+  // Dock.swap disposes the old canvas, including any held pad or slider.
+  function resize() {
+    if (panel.closing || app.dock.get(id) !== panel) return;
+    compact = !compact;
+    panel = build();
+    app.dock.swap(panel);
+  }
+
+  function draw(ui, content) {
+    const armed = controls.armed;
+    panel.tools = [
+      ...(!compact && controls.contextual.available ? [{id: 'routines', label: 'ROUTINES', onClick: () => openActions(app)}] : []),
+      {id: 'size', label: compact ? 'EXPAND' : 'COMPACT', onClick: resize},
+    ];
+    panel.tag = controls.estopLatched ? 'E-STOP' : armed ? 'ARMED' : 'INPUTS OFF';
+    if (!armed) state.targets = {};
+    if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
+    const top = content.cutTop(52, 12);
+    ui.button(top.cutRight(150, 10), 'E-STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true});
+    ui.button(top, armed ? 'ARMED · press to disable input' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
+    if (compact) {
+      const task = controls.tasks.tasks.find(t => t.error || t.value?.fault_reason) || controls.tasks.tasks[0];
+      const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || controls.blocked;
+      const mode = task?.value?.control_state || task?.value?.state;
+      const hints = [mode, task?.value?.dry_run ? 'Dry run' : '', controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
+      const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
+      ui.wrap(fault || info, content, {size: SIZE.xs, color: ui.tone(fault ? 'danger' : 'fg'), maxLines: 2});
+      return;
+    }
+    if (controls.estopStatus) {
+      const used = ui.wrap(controls.estopStatus, new Rect(content.x, content.y, content.w, 0), {size: SIZE.xs, color: ui.tone('danger'), maxLines: 4});
+      content.cutTop(used + 8, 0);
+    }
+    const confirmingRestart = state.restartAt !== null && performance.now() - state.restartAt < 3000;
+    if (confirmingRestart) panel.invalidate();
+    ui.button(content.cutTop(38, 10), state.restarting ? 'RESTARTING…' : confirmingRestart ? 'CONFIRM RESTART' : 'RESTART STACK', restart,
+      {id: 'restart-stack', tone: 'warn', size: SIZE.xs, enabled: !state.restarting && app.blueprint.phase === 'running'});
+    if (!controls.any) { ui.empty(content, 'This blueprint reads no command streams and has no simple RPCs.'); return; }
+    if (controls.statuses.length) drawStatus(ui, content);
+    const tabs = [
+      ['tasks', 'TASKS', controls.tasks.providers.length],
+      ['headset', 'HEADSET', controls.xr.available ? 1 : 0],
+      ['navigate', 'NAVIGATE', controls.goals.length], ['drive', 'DRIVE', controls.drives.length],
+      ['set', 'SET', controls.numbers.length + controls.switches.length],
+      ['joints', 'JOINTS', controls.joints.length], ['actions', 'ACTIONS', controls.actions.length],
+    ].filter(([, , count]) => count > 0);
+    if (!tabs.length) {
+      ui.button(content.cutTop(58), 'Nearby actions and routines', () => openActions(app), {id: 'context', icon: 'play'}); return;
+    }
+    if (!tabs.some(([key]) => key === state.tab)) state.tab = tabs[0][0];
+    ui.chips(content.cutTop(36, 12), tabs.map(([key, label, count]) => [key, `${label} ${count}`]), state.tab, tab => { state.tab = tab; }, {id: 'tab', size: SIZE.xs});
+    if (state.tab !== 'joints') controls.watchJoints(false);
+    if (state.tab === 'tasks') ui.scroll(content, 'tasks', inner => drawTasks(ui, inner));
+    else if (state.tab === 'headset') ui.scroll(content, 'headset', inner => drawHeadset(ui, inner));
+    else if (state.tab === 'drive') drawDrive(ui, content);
+    else if (state.tab === 'joints') drawJoints(ui, content);
+    else ui.scroll(content, state.tab, inner => state.tab === 'navigate' ? drawNavigate(ui, inner) : state.tab === 'set' ? drawSet(ui, inner) : drawActions(ui, inner));
+  }
+
+  function build() {
+    const next = app.panel({
+      id, title: 'Control', glyph: 'robot', width: compact ? 0.33 : 0.46,
+      height: compact ? 0.13 : app.dock.sideHeight(0.66), onClose: () => app.dock.close(id), draw,
+    });
+    const update = () => next.invalidate(), opts = {signal: next.signal};
+    for (const type of ['change', 'drive', 'joints', 'status']) controls.addEventListener(type, update, opts);
+    app.xr.addEventListener('change', update, opts);
+    next.onDispose = () => {
+      if (next !== panel) return; // replaced in this same open panel
+      controls.disarm(); controls.watchStatus(false);
+    };
+    return next;
+  }
+
+  let panel = build();
   controls.watchStatus(true);
-  // A panel that is gone cannot show what it is commanding: closing it makes the controls safe.
-  panel.onDispose = () => { controls.disarm(); controls.watchStatus(false); };
   return app.dock.open(panel, 'right');
 }

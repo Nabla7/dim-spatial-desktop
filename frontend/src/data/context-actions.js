@@ -2,6 +2,7 @@
 // gesture can start a step. Keep the chosen target and observation revision
 // together through dispatch, even if the menu changes while a finger is down.
 import {gateway} from './gateway.js';
+import {words} from '../util.js';
 
 const RPCS = {
   run_action: ['verb', 'target', 'revision'],
@@ -28,10 +29,12 @@ const validSteps = steps => Array.isArray(steps) && steps.length > 0 && steps.le
 
 export function readMenu(data) {
   const menu = JSON.parse(data), c = menu?.context;
-  if (menu?.version !== 1) throw Error('Unsupported action menu');
+  if (menu?.version !== 2) throw Error('Unsupported action menu');
   if (menu.error) throw Error(String(menu.error));
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
-      || !c.offers.every(o => validStep(o) && [o.label, o.object_name, o.requires, o.produces].every(v => typeof v === 'string'))
+      || !c.offers.every(o => validStep(o) && Array.isArray(o.requires) && o.requires.length
+        && o.requires.every(v => typeof v === 'string')
+        && [o.label, o.object_name, o.produces].every(v => typeof v === 'string'))
       || !Array.isArray(menu.routines) || !menu.routines.every(r => r?.version === 1 && r.id && r.name && validSteps(r.steps))
       || (menu.run && (!menu.run.id || !validSteps(menu.run.steps)))) throw Error('Invalid action menu');
   return menu;
@@ -42,12 +45,12 @@ export function preview(offers, steps) {
   const chain = [];
   for (const step of steps) {
     const offer = offers.find(o => sameStep(o, step)), previous = chain.at(-1);
-    if (!offer) return {chain, reason: 'Step ' + (chain.length + 1) + ' unavailable', next: []};
-    if (previous && offer.requires !== previous.produces)
-      return {chain, reason: offer.label + ' requires ' + offer.requires, next: []};
+    if (!offer) return {chain, reason: 'Step ' + (chain.length + 1) + ' unavailable · ' + words(step.verb) + ' / ' + words(step.target), next: []};
+    if (previous && !offer.requires.includes(previous.produces))
+      return {chain, reason: offer.label + ' requires ' + offer.requires.map(words).join(' or '), next: []};
     chain.push(offer);
   }
-  const next = chain.length >= 16 ? [] : offers.filter(o => !chain.length || o.requires === chain.at(-1).produces);
+  const next = chain.length >= 16 ? [] : offers.filter(o => !chain.length || o.requires.includes(chain.at(-1).produces));
   return {chain, next, reason: null};
 }
 
@@ -68,7 +71,7 @@ export class ContextActions extends EventTarget {
   get running() { return this.run?.state === 'running'; }
   get inspecting() { return this.app.replay?.active || this.app.scenes?.active; }
   get stale() { return !this.menu || !!this.problem || performance.now() - this.received > 1200; }
-  get choices() { return this.context?.offers.filter(o => o.requires === this.context.state) || []; }
+  get choices() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
   get choice() {
     const options = this.choices;
     return options.find(o => sameStep(o, this.selected)) || options.find(o => !o.reason) || options[0];

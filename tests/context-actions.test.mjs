@@ -4,11 +4,11 @@ import {actionProviders, preview, readMenu} from '../frontend/src/data/context-a
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
-const action = (verb, target, requires, produces) => ({verb, target, requires, produces, object_name: target, label: verb});
+const action = (verb, target, requires, produces) => ({verb, target, requires: [requires], produces, object_name: target, label: verb});
 const pick = action('grasp', 'crate', 'empty', 'loaded');
 const unload = action('release', 'shelf', 'loaded', 'empty');
 const other = {...unload, target: 'bench'};
-const menu = {version: 1, context: {revision: 'r1', state: 'empty', offers: [pick, unload, other]}, routines: []};
+const menu = {version: 2, context: {revision: 'r1', state: 'empty', offers: [pick, unload, other]}, routines: []};
 const provider = {id: 'arm', name: 'Owner', streams: [{key: 'menu', name: 'action_menu', topic: '/menu', type: 'std_msgs.String', direction: 'out'}],
   rpcs: Object.entries({run_action: ['verb', 'target', 'revision'], run_routine: ['routine_id', 'revision'],
     save_routine: ['name', 'steps'], cancel_run: ['run_id']}).map(([name, params]) => ({name, params: params.map(p => ({name: p, required: true}))}))};
@@ -40,7 +40,8 @@ test('a provider is discovered by its output and entire typed operation surface'
   assert.deepEqual(actionProviders([{...provider, rpcs: provider.rpcs.slice(1)}]), []);
   assert.deepEqual(actionProviders([{...provider, streams: [{...provider.streams[0], direction: 'in'}]}]), []);
   assert.throws(() => readMenu('{"version":3}'));
-  assert.throws(() => readMenu('{"version":1,"context":{}}'));
+  assert.throws(() => readMenu('{"version":2,"context":{}}'));
+  assert.throws(() => readMenu(JSON.stringify({...menu, context: {...menu.context, offers: [{...pick, requires: 'empty'}]}})));
   assert.throws(() => readMenu(JSON.stringify({...menu, routines: [{id:'a', version:1, steps:[]}]})));
 });
 
@@ -49,7 +50,7 @@ test('the editor only offers compatible successors and preserves target choices'
   assert.deepEqual(preview(offers, [pick]).next, [unload, other]);
   assert.deepEqual(preview(offers, [pick, other]).next, [pick]);
   assert.match(preview(offers, [pick, pick]).reason, /requires/);
-  assert.match(preview(offers, [action('run', 'unrelated')]).reason, /unavailable/);
+  assert.match(preview(offers, [pick, action('place', 'missing_shelf')]).reason, /Step 2 unavailable.*place.*missing shelf/);
   assert.deepEqual(preview(offers, Array(8).fill([pick, other]).flat()).next, []);
 });
 
@@ -133,4 +134,16 @@ test('acceptance and completion may both arrive before the RPC response', async 
   ack({ok: true, result: 'quick'}); await tick();
   assert.equal(model.owned, null);
   controls.disarm(); assert.equal(calls.length, 1);
+});
+
+test('a set-down needs a return to stance before the next pickup', t => {
+  const {post, model} = setup(t);
+  const place = {...unload, produces: 'set_down'};
+  const align = {...action('align', 'station', 'empty', 'empty'), requires: ['empty', 'set_down']};
+  const offers = [pick, place, align];
+  assert.deepEqual(preview(offers, [pick, place]).next, [align]);
+  assert.match(preview(offers, [pick, place, pick]).reason, /requires empty/);
+  assert.equal(preview(offers, [align, pick, place, align, pick]).reason, null);
+  post({...menu, context: {...menu.context, offers, state: 'set_down'}});
+  assert.deepEqual(model.choices, [align]);
 });
