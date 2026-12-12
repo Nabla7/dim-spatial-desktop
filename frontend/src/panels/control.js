@@ -67,10 +67,11 @@ export function openControl(app) {
           {id: `task:${task.key}:dry-run`, enabled: tasks.canInvoke(task, 'set_dry_run')}); y += 46;
       }
       const modes = tasks.modeChoices(task);
+      if (task.modeError) note(task.modeError, 'warn');
       for (let index = 0; index < modes.length; index += 2) {
         for (const [column, mode] of modes.slice(index, index + 2).entries()) {
           const width = (inner.w - 8) / 2;
-          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(mode),
+          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(tasks.modeLabel(task, mode)),
             () => tasks.invoke(task, 'set_mode', {mode}),
             {id: `task:${task.key}:mode:${mode}`, on: value?.reference_mode === mode,
               enabled: tasks.canInvoke(task, 'set_mode'), size: SIZE.sm});
@@ -157,7 +158,14 @@ export function openControl(app) {
   function drawHeadset(ui, area) {
     const startY = area.y;
     const xr = controls.xr, owns = xr.ownsInputs;
-    if (xr.binding?.body) {
+    if (app.nativeInput?.available && !app.nativeInput.active) {
+      ui.button(area.cutTop(48, 12), 'START NATIVE TRACKING', () => app.nativeInput.requestTracking(),
+        {id: 'native:start', icon: 'vr', tone: 'primary', size: SIZE.sm});
+      const height = ui.wrap(app.nativeInput.reason, new Rect(area.x, area.y, area.w, 0),
+        {size: SIZE.sm, color: ui.tone('muted'), maxLines: 5});
+      area.cutTop(height + 12, 0);
+    }
+    if (xr.binding?.body && !app.nativeInput?.available) {
       ui.toggle(area.cutTop(40, 8), 'Require body tracking on XR entry', app.xr.requireBodyTracking, on => {
         app.xr.requireBodyTracking = on; app.xr.dispatchEvent(new Event('change'));
       }, {id: 'xr:require-body', enabled: !app.xr.presenting && !app.xr.entering});
@@ -172,26 +180,28 @@ export function openControl(app) {
       {id: 'xr:calibration', tone: 'primary', size: SIZE.sm, sub: 'Shoulders · neutral · reach · saved profiles'});
     const headsetLabel = xr.binding?.body ? 'HEADSET' : 'HEADSET ARMS';
     ui.button(area.cutTop(48, 12), xr.busy ? 'CONNECTING…' : xr.enabled ? `STOP ${headsetLabel}` : `ENABLE ${headsetLabel}`,
-      () => owns ? xr.stop() : xr.start(), {id: 'xr:enable', enabled: owns || (controls.armed && app.xr.presenting), tone: owns ? 'warn' : 'primary', on: owns, size: SIZE.sm});
+      () => owns ? xr.stop() : xr.start(), {id: 'xr:enable', enabled: owns || (controls.armed && xr.inputActive), tone: owns ? 'warn' : 'primary', on: owns, size: SIZE.sm});
     const home = controls.armHome;
     if (home.provider) {
       ui.button(area.cutTop(48, 8), home.active ? 'CANCEL RETURN HOME' : 'RETURN ARMS HOME',
         () => home.active ? home.cancel() : home.start(), {id: 'arms:home', enabled: home.active || (controls.armed && !home.busy), tone: home.active ? 'warn' : 'primary', size: SIZE.sm,
           sub: home.error || (home.active ? 'Moving · tracking paused' : home.status?.state === 'reached' ? 'Home reached · enable headset arms to resume' : 'Pauses tracking · keep arm paths clear · torso stays put')});
     }
-    const note = !controls.armed ? 'Arm the controls first.' : !app.xr.presenting ? 'Enter VR or MIXED to use tracked controllers.' :
+    const note = !controls.armed ? 'Arm the controls first.' : !xr.inputActive ? (app.nativeInput?.available ? app.nativeInput.reason : 'Enter VR or MIXED to use tracked controllers.') :
       xr.error || (xr.busy ? `Connecting: ${xr.startupStage || 'starting'}…` : null) || (!xr.enabled ? 'Enable to select headset input for the robot.' : 'Headset input selected. Use the backend controls described below.');
     const used = ui.wrap(note, new Rect(area.x, area.y, area.w, 0), {size: SIZE.sm, color: ui.tone(xr.error ? 'danger' : 'muted'), maxLines: 3});
     area.cutTop(used + 16, 0);
     if (xr.binding?.body) {
       const count = xr.bodyTracking.jointCount;
-      const unavailable = app.xr.session?.enabledFeatures && ![...app.xr.session.enabledFeatures].includes('body-tracking');
+      const unavailable = xr.inputSession?.enabledFeatures && ![...xr.inputSession.enabledFeatures].includes('body-tracking');
       const status = unavailable ? 'NOT ENABLED IN THIS XR SESSION' : !xr.enabled ? 'OFF' : count ? `${count} JOINTS RECEIVED` : 'NO JOINTS RECEIVED';
       ui.text(`BODY · ${status}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(count ? 'ok' : 'muted'), max: area.w});
     }
     for (const side of ['left', 'right']) {
       const hand = xr.hands[side], hands = xr.enabled && xr.mode === 'hands';
-      const status = !xr.enabled ? 'OFF' : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'CONTROLLER TRACKED';
+      const nativeHand = app.nativeInput?.controllerStates?.find(input => input.side === side);
+      const status = !xr.enabled ? (app.nativeInput?.available ? nativeHand?.gripTracked ? 'GRIP TRACKED' : nativeHand ? 'GRIP NOT TRACKED' : 'NOT CONNECTED' : 'OFF')
+        : !hand.tracked ? 'NO TRACKING' : hands ? 'HAND TRACKED' : !hand.released ? 'RELEASE GRIP / TRIGGER' : hand.engaged ? 'GRIP HELD' : 'CONTROLLER TRACKED';
       ui.text(`${side.toUpperCase()} · ${status}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(hand.engaged || (hands && hand.tracked) ? 'ok' : 'muted'), max: area.w});
     }
     // A gamepad the browser has, and the buttons it says are down: what the page reads of it can be seen.
@@ -199,7 +209,7 @@ export function openControl(app) {
       const pressed = pad.pressed.length ? ` · BUTTON ${pad.pressed.join(', ')}` : '';
       ui.text(`GAMEPAD · ${pad.id}${pressed}`, area.x, area.cutTop(30, 6).cy, {size: SIZE.sm, color: ui.tone(pad.hands ? 'ok' : 'warn'), max: area.w});
     }
-    const usesHands = xr.enabled ? xr.mode === 'hands' : [...(app.xr.session?.inputSources ?? [])].some(input => input.hand);
+    const usesHands = xr.enabled ? xr.mode === 'hands' : [...(xr.inputSession?.inputSources ?? [])].some(input => input.hand);
     const help = xr.help || (usesHands ? 'Point with your hands. Gamepad triggers (ZL / ZR) or the primary face button select panels without pinching. Shoulder buttons grab panels in desktop mode.\n\nAfter enabling teleop, release all buttons, then use the robot’s enable control. Panel clicks stay with the desktop until released. STOP or making controls SAFE returns to desktop interaction.' :
       'Controller poses and buttons go to the selected backend, which defines arm engagement, mode switches and gripper controls. Follow its controller instructions. STOP or making controls SAFE ends headset input.');
     const height = ui.wrap(help, new Rect(area.x, area.y + 8, area.w, 0), {size: SIZE.sm, maxLines: 24, lineHeight: 1.45});

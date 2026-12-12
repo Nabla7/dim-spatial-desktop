@@ -97,3 +97,15 @@ test('a floor pick respects the visible tabletop boundary and converts into robo
   p.stage.clipPlanes = []; assert.equal(p.offerTablePoint(pointer), true);
   assert.deepEqual(sent.toArray(), [3, 4, 5]);
 });
+
+
+test('rebinding a recovered native session does not double controller button actions', () => {
+  const {p, pointer, hit, state} = setup();
+  p.sourcePointer = () => pointer; p.cast = () => hit; p.teleopOwnsInputs = () => false;
+  const session = new EventTarget();
+  p.bindSession(session, {}); p.bindSession(session, {});
+  const press = new Event('selectstart'); press.inputSource = {gamepad: {buttons: []}};
+  session.dispatchEvent(press); assert.equal(state.downs, 1);
+  const release = new Event('selectend'); release.inputSource = press.inputSource;
+  session.dispatchEvent(release); assert.equal(state.clicks, 1);
+});

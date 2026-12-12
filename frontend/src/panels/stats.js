@@ -25,7 +25,7 @@ export function openStats(app) {
   const state = {tab: 'overview', history: [], frozen: null, logs: [], offset: null, run: blueprint.runId, logError: null, stopped: false, graph: {}};
   function capture() {
     const clients = app.diagnostics.clients.map(c => ({clientId: c.clientId, at: c.at, ageMs: c.ageMs, stale: c.stale, userAgent: c.userAgent,
-      visibility: c.visibility, immersive: c.immersive, connection: c.connection, display: c.display, link: c.link, cameras: c.cameras, streams: c.streams, collector: c.collector}));
+      visibility: c.visibility, immersive: c.immersive, connection: c.connection, display: c.display, link: c.link, cameras: c.cameras, streams: c.streams, collector: c.collector, teleop: c.teleop}));
     const value = structuredClone({at: Date.now(), runId: blueprint.runId, name: blueprint.name, running: blueprint.running,
       modules: blueprint.modules.map(m => ({id: m.id, name: m.name})), topics: [...blueprint.topics.values()], stats: blueprint.stats,
       statsError: blueprint.statsError, ratesError: blueprint.ratesError, ratesUp: blueprint.ratesUp, clients, logs: foldLogs(state.logs), logError: state.logError});
@@ -141,6 +141,17 @@ export function openStats(app) {
       const mine = client.clientId === app.diagnostics.id;
       ui.heading(new Rect(inner.x, y, inner.w, 30), `${client.immersive ? 'XR' : 'BROWSER'} ${client.clientId.slice(0, 6)}${mine ? ' · THIS VIEW' : ''}`, `${client.stale ? 'STALE' : client.visibility} · ${number(client.display?.fps)} fps`); y += 38;
       text(ui, `RTT ${number(client.link?.rttMs)} ms · UI frame p95 ${number(client.display?.frameMsP95)} ms · ${client.connection}`, inner.x, y + 12, inner.w); y += 30;
+      const input = client.teleop?.nativeInput;
+      if (input?.available) {
+        const delivery = input.delivery, host = input.hostTiming, acquisition = input.acquisitionTiming;
+        text(ui, `NATIVE INPUT · ${input.active ? 'TRACKED' : 'HELD'} · ${input.reason}`, inner.x, y + 12, inner.w, input.active ? 'ok' : 'warn'); y += 30;
+        text(ui, `Receipt age ${number(delivery?.lastReceiptAgeMs)} ms · accepted age ${number(delivery?.lastAcceptedAgeMs)} ms · pose age ${number(input.ageMs)} ms`, inner.x, y + 12, inner.w); y += 26;
+        text(ui, `Acquisition gap max ${number(acquisition?.maxGapMs)} ms · work max ${number(acquisition?.maxDurationMs)} ms · bridge age max ${number(delivery?.maxBridgeAgeMs)} ms`, inner.x, y + 12, inner.w); y += 26;
+        text(ui, `Bridge round trip max ${number(host?.bridge?.maxDurationMs)} ms · busy drops ${number(host?.skippedInFlight, 0)} · sequence gaps ${number(delivery?.sequenceGaps, 0)}`, inner.x, y + 12, inner.w); y += 26;
+        text(ui, `Scene export max ${number(host?.sceneExport?.maxDurationMs)} ms · native apply max ${number(host?.sceneApply?.maxDurationMs)} ms · maxima are historical`, inner.x, y + 12, inner.w); y += 26;
+        text(ui, `Accepted ${number(delivery?.accepted, 0)} · rejected ${number(delivery?.rejected, 0)} · pose-loss frames ${number(delivery?.poseLossFrames, 0)} · last stop ${client.teleop.lastStop?.reason || 'none'}`, inner.x, y + 12, inner.w); y += 26;
+        if (delivery?.lastRejection) { text(ui, `Last rejection #${delivery.lastRejection.sequence}: ${delivery.lastRejection.reason}`, inner.x, y + 12, inner.w, 'warn'); y += 26; }
+      }
       const path = client.link?.gateway?.selectedPath, bw = client.link?.gateway?.bandwidth;
       text(ui, `Path ${path?.local?.type || '—'} → ${path?.remote?.type || '—'} · ${path?.local?.protocol || '—'} · observer ${client.collector?.rtc?.state || 'unknown'}`, inner.x, y + 12, inner.w); y += 26;
       text(ui, `Video queue ${number(bw?.videoQueueDelayMs)} ms · pacer ${number(bw?.pacerDelayMs)} ms · ${number(bw?.pacerDroppedPackets, 0)} pacer drops · brake ${bw?.videoBrakeReason || 'none reported'}`, inner.x, y + 12, inner.w); y += 30;

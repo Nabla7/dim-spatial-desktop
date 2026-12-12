@@ -82,7 +82,14 @@ export function openShell(app) {
         ui.region(cell, {id: `bar:${id}`, onClick: open});
       });
       // The headset corner: enter, leave, or the reason there is nothing to enter.
-      if (xr.presenting) {
+      if (app.nativeInput?.available && !xr.presenting) {
+        const native = app.nativeInput;
+        ui.button(right, native.active ? 'HEADSET CONTROLS' : native.headTracked ? 'CONNECT CONTROLLERS' : 'CONNECT HEADSET', () => {
+          if (!native.active) native.requestTracking();
+          if (!app.dock.has('control')) openControl(app);
+        }, {id: 'native:connect', icon: 'vr', size: SIZE.xs, tone: native.active ? 'ok' : 'primary',
+          sub: native.active ? 'Native controllers tracked' : native.reason});
+      } else if (xr.presenting) {
         const [recentre, exit] = right.cols(2, 8);
         ui.button(recentre, 'BRING HERE', () => xr.recenter(), {id: 'xr:recentre', icon: 'home', size: SIZE.xs});
         ui.button(exit, 'EXIT', () => xr.exit(), {id: 'xr:exit', tone: 'warn', icon: 'vr', size: SIZE.sm});
@@ -98,6 +105,7 @@ export function openShell(app) {
   });
   app.dock.addEventListener('change', () => bar.invalidate());
   app.xr.addEventListener('change', () => bar.invalidate());
+  app.nativeInput?.addEventListener('change', () => bar.invalidate());
   app.episodes.addEventListener('change', () => bar.invalidate());
   app.dock.open(bar, 'bar');
 }

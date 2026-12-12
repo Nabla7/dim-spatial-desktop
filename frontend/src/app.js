@@ -13,6 +13,8 @@ import {TextBridge} from './ui/textinput.js';
 import {Pointers} from './input/pointers.js';
 import {Hands} from './xr/hands.js';
 import {XRManager} from './xr/session.js';
+import {NativeInputProvider} from './xr/native-provider.js';
+import {NativeScene} from './xr/native-scene.js';
 import {Bus} from './data/bus.js';
 import {Diagnostics} from './data/diagnostics.js';
 import {Blueprint} from './data/blueprint.js';
@@ -69,6 +71,14 @@ export class App extends EventTarget {
     this.pointers = new Pointers({renderer, scene: this.scene, camera: this.camera, dock: this.dock, stage: this.stage, orbit: this.orbit, text: this.text});
     this.hands = new Hands(this.scene, this.theme);
     this.xr = new XRManager(this);
+    this.nativeInput = new NativeInputProvider();
+    this.nativeScene = new NativeScene(this);
+    this.nativeInput.addEventListener('change', () => this.controls?.emit());
+    this.nativeInput.addEventListener('frame', () => {
+      // Native acquisition has its own cadence, independent of window/camera rendering.
+      if (this.controls?.xr.inputKind === 'native')
+        this.controls.xr.frame(this.nativeInput.frame(), this.nativeInput.reference, performance.now());
+    });
 
     this.bus = new Bus();
     this.blueprint = new Blueprint(this.bus);
@@ -244,22 +254,25 @@ export class App extends EventTarget {
   }
 
   // -- XR -------------------------------------------------------------------------------------------
-  onSessionStart(session) {
+  onSessionStart(session, reference = this.renderer.xr.getReferenceSpace()) {
+    this.sessionEvents?.abort();
+    const events = this.sessionEvents = new AbortController();
     if (this.sceneView.walk.on) this.sceneView.leave();
     this.orbit.enabled = false;
     this.dock.setMode('room');
     this.backdrop.setPassthrough(this.xr.passthrough);
-    this.pointers.bindSession(session, this.renderer.xr.getReferenceSpace());
-    this.renderer.xr.getReferenceSpace().addEventListener?.('reset', () => { this.controls.xr.stop(); this.xr.recenter(); });
+    this.pointers.bindSession(session, reference);
+    reference?.addEventListener?.('reset', () => { this.controls.xr.stop(); this.xr.recenter(); }, {signal: events.signal});
     const visibility = () => {
       this.layers.feeds.setXrVisibility(session.visibilityState === 'visible');
       if (session.visibilityState !== 'visible') this.controls.disarm();
     };
-    session.addEventListener('visibilitychange', visibility);
+    session.addEventListener('visibilitychange', visibility, {signal: events.signal});
     visibility();
   }
 
   onSessionEnd() {
+    this.sessionEvents?.abort();
     this.layers.feeds.setXrVisibility(null);
     this.controls.disarm();
     if (this.sceneView.walk.on) this.sceneView.leave();
@@ -291,10 +304,13 @@ export class App extends EventTarget {
     this.last = now;
     if (this.toasts.length && this.toasts[this.toasts.length - 1].until < now) { this.toasts = this.toasts.filter(toast => toast.until >= now); this.dispatchEvent(new Event('toast')); }
     if (xrFrame) { this.xr.place(xrFrame); this.hands.update(xrFrame, this.renderer.xr.getReferenceSpace()); }
-    else if (!this.sceneView.walk.on) this.orbit.update();   // a viewer inside a scene holds the camera
+    else if (!this.sceneView.walk.on && !this.xr.native) this.orbit.update();   // a viewer inside a scene holds the camera
     this.stage.update(time / 1000, dt);
-    this.pointers.update(dt, xrFrame, this.theme.three.primary);
-    this.controls.xr.frame(xrFrame, this.renderer.xr.getReferenceSpace(), now);
+    this.nativeScene.update(dt);
+    if (!this.xr.native) this.pointers.update(dt, xrFrame, this.theme.three.primary);
+    const native = this.controls.xr.inputKind === 'native';
+    this.controls.xr.frame(native ? this.nativeInput.frame() : xrFrame,
+      native ? this.nativeInput.reference : this.renderer.xr.getReferenceSpace(), now);
     this.controls.tick(now);
     this.replay.tick(now, dt);
     // A scene or a replayed episode has the table: the live layers wait until it is closed.

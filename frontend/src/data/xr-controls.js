@@ -103,6 +103,13 @@ export class XRControls {
       ? this.handEngagement : SIDES.some(side => this.hands[side].engaged));
   }
   get available() { return !!this.binding; }
+  get inputActive() {
+    const native = this.controls.app.nativeInput;
+    // A native rendered scene does not create a browser WebXR frame source.
+    // Missing native tracking must never fall back to that nonexistent source.
+    return native?.available ? native.active : !!this.controls.app.xr.presenting;
+  }
+  get inputSession() { return this.controls.app.nativeInput?.available ? this.controls.app.nativeInput.session : this.controls.app.xr.session; }
 
   discover(modules) {
     const binding = xrBinding(modules);
@@ -123,11 +130,14 @@ export class XRControls {
   // Called only by the HEADSET ARMS button. Never select a source or acquire command rights on load.
   async start({calibrating = false} = {}) {
     const c = this.controls, binding = this.binding;
-    if (!c.armed || !c.app.xr.presenting || !binding || this.ownsInputs) return;
+    if (!c.armed || !this.inputActive || !binding || this.ownsInputs) return;
+    const inputSession = this.inputSession;
+    this.inputKind = c.app.nativeInput?.available ? 'native' : 'webxr';
+    this.activeInputSession = inputSession; this.lastNativeSequence = null;
     // What the backend offers is asked of the backend, by selecting: a list of its choices can be out of date.
-    const generation = ++this.generation, mode = [...(c.app.xr.session?.inputSources ?? [])].some(isController) ? 'webxr' : 'hands';
+    const generation = ++this.generation, mode = [...(inputSession?.inputSources ?? [])].some(isController) ? 'webxr' : 'hands';
     this.busy = true; this.error = null; this.resetHands(); for (const source of ['pad', 'keys', 'sticks']) c.setInput(source, 0, 0, 0); c.emit();
-    const current = () => generation === this.generation && c.armed && c.app.xr.presenting && c.bus.live;
+    const current = () => generation === this.generation && c.armed && this.inputActive && this.inputSession === inputSession && c.bus.live;
     let rejectStart;
     const canceled = new Promise((_, reject) => { rejectStart = reject; });
     canceled.catch(() => {}); // stop may run before the first asynchronous step.
@@ -206,7 +216,7 @@ export class XRControls {
       this.enabled = true;
       c.app.pointers?.cancelGrabs?.();
       c.app.toast(calibrating ? 'Calibration input on. The robot is held still.' : mode === 'hands' ? 'Headset hands on. The enable button you hold starts and stops the arms.'
-        : 'Headset arms on. Release both grips, then hold both to move the arms.', 'info', 7);
+        : 'Headset input on. Release grips and triggers, then use the backend controls shown below.', 'info', 7);
     } catch (error) {
       if (generation === this.generation) { this.stop(); this.error = error.message; c.app.toast(`Headset arms: ${error.message}`, 'danger'); }
     } finally {
@@ -267,6 +277,11 @@ export class XRControls {
       this.stop(!c.armed ? 'not_armed' : !c.bus.live ? 'bus_not_live' : !frame ? 'no_frame'
         : !reference ? 'no_reference' : frame.session.visibilityState !== 'visible' ? 'visibility' : 'lease_not_held'); return;
     }
+    if (this.inputKind === 'native') {
+      if (frame.session !== this.activeInputSession) { this.stop('native_session_changed'); return; }
+      // Re-rendering a cached bridge frame must never refresh the backend's tracking lease.
+      if (frame.nativeSequence === this.lastNativeSequence) return;
+    }
     this.trace.frames++;
     if (Number.isFinite(this.lastFrame)) this.trace.maxFrameGapMs = Math.max(this.trace.maxFrameGapMs, now - this.lastFrame);
     if (reference !== this.reference) {
@@ -283,10 +298,11 @@ export class XRControls {
     if (this.lastFrame !== null && now - this.lastFrame > 150) { this.resetHands(); this.padTeleop.reset(this.gamepads()); }
     this.lastFrame = now;
     if (now - this.lastSent < PERIOD) return;
+    this.lastNativeSequence = frame.nativeSequence;
     this.lastSent = now;
     this.calibration.frame(now);
     let changed = false;
-    const captureTime = Date.now();
+    const captureTime = frame.captureTimeMs ?? Date.now();
     if (this.targets.body && (frame.body || this.bodyPresent)) {
       const target = this.targets.body, sample = bodySample(frame, reference, now, `webxr-${this.generation}`);
       const jointCount = Object.keys(JSON.parse(sample.data).joints ?? {}).length;
@@ -341,7 +357,9 @@ export class XRControls {
         if (!uiBusy && !held && sample.joy.axes[2] <= 0.5 && !sample.joy.buttons[3]) hand.released = true;
         hand.engaged = !this.calibrating && hand.released && held;
         if (!hand.released || uiBusy || this.calibrating) sample.joy = neutralJoy(side, captureTime);
-        else if (overPanel) { sample.joy.axes[0] = sample.joy.axes[1] = 0; sample.joy.buttons[3] = 0; }
+        // Panels use stick axes for scrolling, never stick clicks. Preserve the
+        // backend's L3/R3 mode switches even while the ray hovers over Control.
+        else if (overPanel) { sample.joy.axes[0] = sample.joy.axes[1] = 0; }
         hand.published = publish(this.targets[side].pose, sample.pose);
         publish(this.targets[side].joy, sample.joy);
       }

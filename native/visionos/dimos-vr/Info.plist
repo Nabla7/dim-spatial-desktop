@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSAccessoryTrackingUsageDescription</key>
+    <string>Track controller grips for Spatial Desktop teleoperation.</string>
+    <key>NSWorldSensingUsageDescription</key>
+    <string>Track your head in the same space as the controllers for Spatial Desktop teleoperation.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Connect to DimOS Desktop running on your Mac or robot.</string>
+    <key>GCSupportedGameControllers</key>
+    <array><dict><key>ProfileName</key><string>SpatialGamepad</string></dict></array>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationPreferredDefaultSceneSessionRole</key>
+		<string>UIWindowSceneSessionRoleApplication</string>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
+</dict>
+</plist>

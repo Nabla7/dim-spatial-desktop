@@ -29,8 +29,12 @@ void main() {
 
 // base, rim: THREE.Color; time: a {value} shared by everything that should scan together.
 export function hologram({base, rim, time, opacity = 0.9, depthWrite = true}) {
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     uniforms: {base: {value: base}, rim: {value: rim}, time, opacity: {value: opacity}},
     vertexShader, fragmentShader, clipping: true, transparent: true, depthWrite,
   });
+  // Native renderers can use the same undeformed surface and base colour; the
+  // animated WebGL rim/scanline effect is explicitly presentation-only.
+  material.userData.nativeSurface = true;
+  return material;
 }

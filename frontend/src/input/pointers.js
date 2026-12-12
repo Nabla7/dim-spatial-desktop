@@ -312,23 +312,26 @@ export class Pointers {
 
   bindSession(session, reference) {
     this.reference = reference;
+    this.sessionEvents?.abort();
+    const events = this.sessionEvents = new AbortController(), options = {signal: events.signal};
     const source = event => this.sourcePointer(event.inputSource, event.frame);
     session.addEventListener('selectstart', event => {
       const pointer = source(event); this.hover(pointer, this.cast(pointer));
       // A trigger while gripping belongs to the robot gripper, never to a panel behind its ray.
       if (this.teleopOwnsInputs?.() && (event.inputSource.gamepad?.buttons[1]?.value > 0.5 || pointer.hit?.type !== 'panel')) return;
       this.press(pointer);
-    });
-    session.addEventListener('selectend', event => { const pointer = source(event); if (pointer.kind !== 'gaze') this.hover(pointer, this.cast(pointer)); if (pointer.down) this.release(pointer); });
+    }, options);
+    session.addEventListener('selectend', event => { const pointer = source(event); if (pointer.kind !== 'gaze') this.hover(pointer, this.cast(pointer)); if (pointer.down) this.release(pointer); }, options);
     // The grip button takes hold of whatever the ray is on: a panel anywhere on its face, else the world.
-    session.addEventListener('squeezestart', event => { if (this.teleopOwnsInputs?.()) return; const pointer = source(event); this.hover(pointer, this.cast(pointer)); pointer.squeezing = true; this.press(pointer, {grabOnly: true}); });
-    session.addEventListener('squeezeend', event => { const pointer = source(event); if (!pointer.squeezing) return; pointer.squeezing = false; this.release(pointer); });
-    session.addEventListener('inputsourceschange', event => { for (const removed of event.removed) this.dropSource(removed); });
+    session.addEventListener('squeezestart', event => { if (this.teleopOwnsInputs?.()) return; const pointer = source(event); this.hover(pointer, this.cast(pointer)); pointer.squeezing = true; this.press(pointer, {grabOnly: true}); }, options);
+    session.addEventListener('squeezeend', event => { const pointer = source(event); if (!pointer.squeezing) return; pointer.squeezing = false; this.release(pointer); }, options);
+    session.addEventListener('inputsourceschange', event => { for (const removed of event.removed) this.dropSource(removed); }, options);
     session.addEventListener('end', () => {
       for (const input of [...this.sources.keys()]) this.dropSource(input);
       this.worldGrabs.clear(); this.twoHand = null;
       for (const side of SIDES) { this.sticks[side] = [0, 0]; for (const button of Object.values(this.pads[side])) { button.was = false; button.holding = null; } }
-    });
+      events.abort();
+    }, options);
   }
 
   sourcePointer(input, frame) {
@@ -423,9 +426,9 @@ export class Pointers {
     return {group, line, dot};
   }
 
-  update(dt, frame, tint) {
+  update(dt, frame, tint, nativePresentation = false) {
     const locked = this.syncSceneLock();
-    if (!frame || !this.renderer.xr.isPresenting) {
+    if (!frame || (!this.renderer.xr.isPresenting && !nativePresentation)) {
       if (this.mouse.panelGrab) this.movePanelGrab(this.mouse, dt);
       // A gamepad is used in a headset, where a hand points. It is seen, and said, on a screen too.
       this.notePads(this.gamepads());
