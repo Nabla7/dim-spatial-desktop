@@ -1,0 +1,194 @@
+// A provider advertises observations over a read-only stream. Only an operator
+// gesture can start a step. Keep the chosen target and observation revision
+// together through dispatch, even if the menu changes while a finger is down.
+import {gateway} from './gateway.js';
+
+const RPCS = {
+  run_action: ['verb', 'target', 'revision'],
+  run_routine: ['routine_id', 'revision'],
+  save_routine: ['name', 'steps'],
+  cancel_run: ['run_id'],
+};
+
+export function actionProviders(modules) {
+  const found = [];
+  for (const module of modules) {
+    const port = module.streams?.find(s => s.name === 'action_menu' && s.direction === 'out' && s.key && /(^|\.)String$/.test(s.type));
+    if (!port) continue;
+    if (Object.entries(RPCS).every(([name, params]) => module.rpcs.some(rpc =>
+      rpc.name === name && params.every(p => rpc.params?.some(arg => arg.name === p))
+      && !rpc.params?.some(arg => arg.required && !params.includes(arg.name))))) found.push({module, port});
+  }
+  return found;
+}
+
+export const sameStep = (a, b) => !!a && !!b && a.verb === b.verb && a.target === b.target;
+const validStep = s => typeof s?.verb === 'string' && typeof s.target === 'string';
+const validSteps = steps => Array.isArray(steps) && steps.length > 0 && steps.length <= 16 && steps.every(validStep);
+
+export function readMenu(data) {
+  const menu = JSON.parse(data), c = menu?.context;
+  if (menu?.version !== 1) throw Error('Unsupported action menu');
+  if (menu.error) throw Error(String(menu.error));
+  if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
+      || !c.offers.every(o => validStep(o) && [o.label, o.object_name, o.requires, o.produces].every(v => typeof v === 'string'))
+      || !Array.isArray(menu.routines) || !menu.routines.every(r => r?.version === 1 && r.id && r.name && validSteps(r.steps))
+      || (menu.run && (!menu.run.id || !validSteps(menu.run.steps)))) throw Error('Invalid action menu');
+  return menu;
+}
+
+// Authoring checks order. The robot alone can check evidence for a future step.
+export function preview(offers, steps) {
+  const chain = [];
+  for (const step of steps) {
+    const offer = offers.find(o => sameStep(o, step)), previous = chain.at(-1);
+    if (!offer) return {chain, reason: 'Step ' + (chain.length + 1) + ' unavailable', next: []};
+    if (previous && offer.requires !== previous.produces)
+      return {chain, reason: offer.label + ' requires ' + offer.requires, next: []};
+    chain.push(offer);
+  }
+  const next = chain.length >= 16 ? [] : offers.filter(o => !chain.length || o.requires === chain.at(-1).produces);
+  return {chain, next, reason: null};
+}
+
+export class ContextActions extends EventTarget {
+  constructor(controls) {
+    super();
+    this.controls = controls; this.app = controls.app;
+    this.providers = []; this.provider = null; this.subscription = null;
+    this.menu = null; this.received = -Infinity; this.selected = null;
+    this.problem = null; this.error = null; this.pending = null; this.owned = null;
+    this.app.bus.addEventListener?.('state', () => this.listen());
+  }
+
+  emit() { this.dispatchEvent(new Event('change')); }
+  get available() { return !!this.provider; }
+  get context() { return this.menu?.context; }
+  get run() { return this.menu?.run; }
+  get running() { return this.run?.state === 'running'; }
+  get inspecting() { return this.app.replay?.active || this.app.scenes?.active; }
+  get stale() { return !this.menu || !!this.problem || performance.now() - this.received > 1200; }
+  get choices() { return this.context?.offers.filter(o => o.requires === this.context.state) || []; }
+  get choice() {
+    const options = this.choices;
+    return options.find(o => sameStep(o, this.selected)) || options.find(o => !o.reason) || options[0];
+  }
+
+  discover(modules) {
+    const {blueprint} = this.app;
+    this.providers = actionProviders(modules);
+    const previous = this.runId === blueprint.runId && this.providers.find(p => p.module.id === this.provider?.module.id);
+    if (previous && previous.port.key === this.provider.port.key) { this.provider = previous; return; }
+    if (this.runId !== blueprint.runId) this.owned = null;
+    this.runId = blueprint.runId;
+    this.selectProvider(this.providers[0] || null);
+  }
+
+  selectProvider(provider) {
+    this.disarm();
+    this.subscription?.close(); this.subscription = null;
+    this.provider = provider; this.menu = this.problem = this.error = this.selected = this.owned = this.pending = null;
+    this.listen();
+  }
+
+  listen() {
+    const {bus} = this.app;
+    if (!bus.live || !this.provider) {
+      this.subscription?.close(); this.subscription = null; this.received = -Infinity;
+    } else if (!this.subscription) {
+      const key = this.provider.port.key, runId = this.runId;
+      this.subscription = bus.subscribeDecoded(key, {delivery: 'latest', maxHz: 10}, msg => {
+        if (key !== this.provider?.port.key || this.runId !== runId || !bus.live) return;
+        try {
+          const menu = readMenu(msg.data);
+          if (this.context?.revision !== menu.context.revision) this.selected = this.error = null;
+          this.menu = menu; this.problem = null; this.received = performance.now();
+          if (this.owned && this.run?.id === this.owned && !this.running) this.owned = null;
+        } catch (error) { this.problem = error.message; }
+        this.emit();
+      });
+    }
+    this.emit();
+  }
+
+  choose(offer) {
+    if (this.pending || this.running || !this.choices.some(item => sameStep(item, offer))) return;
+    this.selected = offer; this.error = null; this.emit();
+  }
+
+  cycle(direction) {
+    const choices = this.choices;
+    if (choices.length > 1) this.choose(choices[(choices.indexOf(this.choice) + direction + choices.length) % choices.length]);
+  }
+
+  reason(offer = this.choice, revision = this.context?.revision) {
+    const c = this.controls, {blueprint, bus} = this.app;
+    if (!this.available || !blueprint.running || this.runId !== blueprint.runId || !bus.live) return 'Waiting for robot';
+    if (this.inspecting) return 'Return to the live scene';
+    if (c.estopLatched) return 'Emergency stop latched';
+    if (this.stale) return this.problem || (this.menu ? 'Observation expired' : 'Waiting for observations');
+    if (this.pending || this.running || this.context.current?.state === 'running') return 'Action in progress';
+    if (this.owned && this.run?.id !== this.owned) return 'Waiting for the accepted action';
+    if (!offer) return this.context.detail || 'No action here';
+    if (revision !== this.context.revision) return 'Selection expired';
+    const current = this.choices.find(o => sameStep(o, offer));
+    if (!current) return 'Action unavailable here';
+    if (current.reason) return current.reason;
+    if (!c.armed) return 'Arm in Control';
+    if (c.xr.ownsInputs || c.xr.sceneInputLocked) return 'Release headset control';
+    if (c.moving || c.aiming || Object.values(c.inputs).some(axes => axes.some(Boolean))) return 'Stop driving first';
+    return null;
+  }
+
+  async send(method, kwargs, token) {
+    try {
+      const reply = await gateway.callRpc(token.module, method, kwargs, {timeout: 5000});
+      if (!reply.ok) throw Error(reply.error || 'Command rejected');
+      return reply.result;
+    } catch (error) {
+      if (token.runId === this.runId && token.module === this.provider?.module.id) {
+        this.error = error.message;
+        this.app.toast(error.message, 'warn');
+      }
+      return null;
+    } finally { this.emit(); }
+  }
+
+  // No replay or retry on reconnect. A disarm before acknowledgement cancels
+  // that specific run once its ID arrives. Observers never own someone else's run.
+  async start(offer, revision, routine = null) {
+    const reason = this.reason(offer, revision);
+    if (reason) { this.error = reason; this.emit(); return; }
+    const token = this.pending = {module: this.provider.module.id, runId: this.runId};
+    this.error = null; this.emit();
+    const id = routine
+      ? await this.send('run_routine', {routine_id: routine.id, targets: routine.steps.map(s => s.target), revision}, token)
+      : await this.send('run_action', {verb: offer.verb, target: offer.target, revision}, token);
+    if (this.pending === token) this.pending = null;
+    if (id && token.runId === this.runId) {
+      if (token.cancelled || !this.controls.armed || token.module !== this.provider?.module.id) {
+        await this.send('cancel_run', {run_id: id}, token);
+      } else if (this.run?.id !== id || this.running) this.owned = id;
+    }
+    this.emit();
+  }
+
+  async save(name, steps) {
+    if (!this.provider || this.stale || this.runId !== this.app.blueprint.runId) return null;
+    const token = {module: this.provider.module.id, runId: this.runId};
+    this.error = null;
+    const result = await this.send('save_routine', {name, steps}, token);
+    return token.runId === this.runId && token.module === this.provider?.module.id ? result : null;
+  }
+
+  async cancel(id) {
+    if (!id || !this.provider || this.app.blueprint.runId !== this.runId) return;
+    return this.send('cancel_run', {run_id: id}, {module: this.provider.module.id, runId: this.runId});
+  }
+
+  disarm() {
+    if (this.pending) this.pending.cancelled = true;
+    if (this.owned) void this.cancel(this.owned);
+    this.owned = null;
+  }
+}

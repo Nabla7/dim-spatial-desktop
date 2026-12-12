@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {actionProviders, preview, readMenu} from '../frontend/src/data/context-actions.js';
+import {Controls} from '../frontend/src/data/controls.js';
+import {gateway} from '../frontend/src/data/gateway.js';
+
+const action = (verb, target, requires, produces) => ({verb, target, requires, produces, object_name: target, label: verb});
+const pick = action('grasp', 'crate', 'empty', 'loaded');
+const unload = action('release', 'shelf', 'loaded', 'empty');
+const other = {...unload, target: 'bench'};
+const menu = {version: 1, context: {revision: 'r1', state: 'empty', offers: [pick, unload, other]}, routines: []};
+const provider = {id: 'arm', name: 'Owner', streams: [{key: 'menu', name: 'action_menu', topic: '/menu', type: 'std_msgs.String', direction: 'out'}],
+  rpcs: Object.entries({run_action: ['verb', 'target', 'revision'], run_routine: ['routine_id', 'revision'],
+    save_routine: ['name', 'steps'], cancel_run: ['run_id']}).map(([name, params]) => ({name, params: params.map(p => ({name: p, required: true}))}))};
+
+function setup(t, answer = () => ({ok: true, result: 'ticket'})) {
+  const handlers = new EventTarget(), calls = [], notices = [];
+  let receive = null;
+  const previous = {document: globalThis.document, addEventListener: globalThis.addEventListener};
+  globalThis.document = new EventTarget(); globalThis.addEventListener = handlers.addEventListener.bind(handlers);
+  t.after(() => { for (const [k,v] of Object.entries(previous)) {
+    if (v === undefined) delete globalThis[k]; else globalThis[k] = v;
+  } });
+  t.mock.method(gateway, 'callRpc', async (id, method, kwargs) => { calls.push({id, method, kwargs}); return answer(method); });
+  const bus = Object.assign(new EventTarget(), {live: true, client: {}, subscribeDecoded(key, options, take) {
+    assert.equal(key, 'menu'); receive = take; return {close() { receive = null; }};
+  }});
+  const blueprint = Object.assign(new EventTarget(), {runId: 'live', running: true, modules: [provider]});
+  const app = {bus, blueprint, dock: {has: id => id === 'context:deck'}, text: {active: false}, replay: {}, scenes: {},
+    toast: text => notices.push(text)};
+  const controls = new Controls(app);
+  const post = data => receive({data: JSON.stringify(data)});
+  const x = extra => handlers.dispatchEvent(Object.assign(new Event('keydown'), {code: 'KeyX', ...extra}));
+  return {app, calls, controls, model: controls.contextual, post, x, notices};
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('a provider is discovered by its output and entire typed operation surface', () => {
+  assert.equal(actionProviders([provider])[0].module, provider);
+  assert.deepEqual(actionProviders([{...provider, rpcs: provider.rpcs.slice(1)}]), []);
+  assert.deepEqual(actionProviders([{...provider, streams: [{...provider.streams[0], direction: 'in'}]}]), []);
+  assert.throws(() => readMenu('{"version":3}'));
+  assert.throws(() => readMenu('{"version":1,"context":{}}'));
+  assert.throws(() => readMenu(JSON.stringify({...menu, routines: [{id:'a', version:1, steps:[]}]})));
+});
+
+test('the editor only offers compatible successors and preserves target choices', () => {
+  const {offers} = menu.context;
+  assert.deepEqual(preview(offers, [pick]).next, [unload, other]);
+  assert.deepEqual(preview(offers, [pick, other]).next, [pick]);
+  assert.match(preview(offers, [pick, pick]).reason, /requires/);
+  assert.match(preview(offers, [action('run', 'unrelated')]).reason, /unavailable/);
+  assert.deepEqual(preview(offers, Array(8).fill([pick, other]).flat()).next, []);
+});
+
+test('opening a menu, typing, motion, replay, stale data and headset ownership never start the robot', async t => {
+  const {app, controls, x, post, calls, model} = setup(t);
+  post(menu); x(); controls.arm(true);
+  for (const flag of ['ctrlKey', 'metaKey', 'repeat', 'altKey', 'shiftKey', 'isComposing']) x({[flag]: true});
+  for (const field of [app.text, app.replay, app.scenes]) { field.active = true; x(); field.active = false; }
+  controls.xr.enabled = true; x(); controls.xr.enabled = false;
+  controls.setInput('keys', 1, 0, 0); x(); controls.setInput('keys', 0, 0, 0);
+  model.received -= 1500; x();
+  post({...menu, context: {...menu.context, offers: [{...pick, reason: 'Out of reach'}]}}); x();
+  await model.start(pick, 'r1');
+  post({...menu, context: {...menu.context, revision: 'r2'}}); await model.start(pick, 'r1');
+  assert.equal(calls.length, 0);
+  x(); x(); await tick();
+  assert.deepEqual(calls, [{id: 'arm', method: 'run_action', kwargs: {verb: 'grasp', target: 'crate', revision: 'r2'}}]);
+  controls.disarm(); await tick();
+  assert.deepEqual(calls.at(-1), {id: 'arm', method: 'cancel_run', kwargs: {run_id: 'ticket'}});
+});
+
+test('a disarm ahead of a late acknowledgement cancels exactly the acknowledged run', async t => {
+  let ack;
+  const {calls, controls, post, x} = setup(t, method => method === 'run_action' ? new Promise(r => { ack = r; }) : {ok: true});
+  post(menu); controls.arm(true); x(); controls.disarm();
+  ack({ok:true, result:'late'}); await tick();
+  assert.deepEqual(calls.map(c => c.method), ['run_action', 'cancel_run']);
+  assert.deepEqual(calls[1].kwargs, {run_id: 'late'});
+});
+
+test('a stopped stack cannot replay input on reconnect or cancel another operator', async t => {
+  const {app, controls, model, post, calls, x} = setup(t);
+  post({...menu, run: {id:'theirs', steps:[pick], state:'running'}}); controls.arm(true); x(); controls.disarm();
+  assert.equal(calls.length, 0);
+  app.bus.live = false; app.bus.dispatchEvent(new Event('state'));
+  app.blueprint.runId = 'later'; app.blueprint.dispatchEvent(new Event('modules'));
+  app.bus.live = true; app.bus.dispatchEvent(new Event('state'));
+  controls.arm(true); x(); await tick(); assert.equal(calls.length, 0);
+  assert.ok(model.stale);
+  post(menu); await tick(); assert.equal(calls.length, 0);
+});
+
+test('saving never starts, and running binds the immutable recipe and the edited targets', async t => {
+  const {model, calls, controls, post} = setup(t);
+  post(menu); const steps = [pick, other].map(({verb,target}) => ({verb,target}));
+  await model.save('Store', steps); assert.deepEqual(calls.map(c=>c.method), ['save_routine']);
+  controls.arm(true); await model.start(pick, 'r1', {id:'frozen', steps});
+  assert.deepEqual(calls[1].kwargs, {routine_id:'frozen', revision:'r1', targets:['crate','bench']});
+  post({...menu, run:{id:'ticket', state:'succeeded', steps}});
+  controls.disarm(); assert.equal(calls.length, 2);
+});
+
+test('keyboard cycling previews a different supported surface and never moves until X', async t => {
+  const {post, controls, calls, model, x, app} = setup(t);
+  post({...menu, context: {...menu.context, state: 'loaded'}});
+  controls.arm(true);
+  assert.equal(model.choice.target, 'shelf');
+  app.text.active = true; x({code: 'BracketRight'}); app.text.active = false;
+  x({code: 'BracketRight', repeat: true});
+  assert.equal(model.choice.target, 'shelf');
+  x({code: 'BracketLeft'});
+  assert.equal(model.choice.target, 'bench');
+  x({code: 'BracketRight'});
+  assert.equal(model.choice.target, 'shelf');
+  x({code: 'BracketRight'});
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  x(); await tick(); // ack preceded the first streamed run
+  assert.deepEqual(calls.map(c => c.kwargs.target), ['bench']);
+  post({...menu, run: {id: 'ticket', state: 'running', steps: [other]}});
+  x(); await tick(); assert.equal(calls.length, 1);
+  post({...menu, run: {id: 'ticket', state: 'succeeded', steps: [other]}});
+  assert.equal(model.reason(), null);
+});
+
+test('acceptance and completion may both arrive before the RPC response', async t => {
+  let ack;
+  const {calls, controls, post, x, model} = setup(t, () => new Promise(resolve => { ack = resolve; }));
+  post(menu); controls.arm(true); x();
+  post({...menu, run: {id: 'quick', steps: [pick], state: 'succeeded'}});
+  ack({ok: true, result: 'quick'}); await tick();
+  assert.equal(model.owned, null);
+  controls.disarm(); assert.equal(calls.length, 1);
+});

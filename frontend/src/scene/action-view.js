@@ -1,0 +1,140 @@
+// A temporary presentation of existing layers. No new map, TF subscriber or
+// renderer. The original layer selection comes back on exit. Manual changes
+// in Layers take precedence over this view.
+import * as THREE from 'three';
+import {sameStep} from '../data/context-actions.js';
+
+const delta = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+
+export class ActionView {
+  constructor(app) {
+    this.app = app;
+    this.layers = app.layers;
+    this.model = app.controls.contextual;
+    this.saved = new Map(); this.runId = null;
+    this.active = false; this.available = false;
+    this.anchor = new THREE.Group();
+    this.anchor.visible = false;
+    this.anchor.name = 'action focus';
+    this.layers.root.add(this.anchor);
+    const canvas = document.createElement('canvas');
+    canvas.width = 512; canvas.height = 144;
+    this.ctx = canvas.getContext('2d');
+    this.texture = new THREE.CanvasTexture(canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.SpriteMaterial({map: this.texture, transparent: true, depthTest: false, depthWrite: false});
+    this.badge = new THREE.Sprite(material);
+    this.badge.renderOrder = 17;
+    this.badge.center.set(0.5, 0); this.anchor.add(this.badge);
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.126, 0.134, 64),
+      new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, transparent: true, opacity: 0.78, side: THREE.DoubleSide}));
+    this.ring.renderOrder = 16; this.anchor.add(this.ring);
+    app.theme.addEventListener('change', () => { this.last = null; });
+    app.blueprint.addEventListener('modules', () => this.discover());
+    // Module discovery can win the race with the first bus connection. Layers
+    // are built on whichever event comes last.
+    app.bus.addEventListener('state', () => { if (app.bus.live && this.active) this.focus(); });
+  }
+
+  discover() {
+    const {blueprint} = this.app;
+    if (this.runId === blueprint.runId) return;
+    if (this.active) this.set(false);
+    this.runId = blueprint.runId;
+    this.available = this.model.available && blueprint.modules.some(m => m.streams.some(s =>
+      s.direction === 'out' && s.type === 'tf2_msgs.TFMessage' && s.name === 'scene_object_poses'));
+    if (!this.available) return;
+    const preference = this.layers.choices[blueprint.name + '|@task'];
+    // Keep an explicitly configured map on first use.
+    const configured = Object.keys(this.layers.choices).some(k => k.startsWith(blueprint.name + '|'));
+    if (preference ?? !configured) this.set(true);
+  }
+
+  toggle() {
+    if (!this.available) return;
+    this.set(!this.active);
+    this.layers.choices[this.app.blueprint.name + '|@task'] = this.active;
+    this.layers.saveChoices();
+  }
+
+  focus() {
+    for (const layer of this.layers.list()) {
+      if (this.saved.has(layer)) continue;
+      if (layer.kind === 'robot') {
+        this.saved.set(layer, layer.style); layer.setStyle('solid');
+      } else if (['cloud', 'pose', 'grid'].includes(layer.kind) && layer.visible) {
+        this.saved.set(layer, true); layer.setVisible(false);
+      }
+    }
+  }
+
+  set(on) {
+    this.active = on;
+    const stage = this.app.stage;
+    if (on) {
+      this.yaw = stage.target.yaw;
+      this.focus();
+    } else {
+      for (const [layer, previous] of this.saved) {
+        if (this.layers.get(layer.key) !== layer) continue;
+        if (layer.kind === 'robot') { if (layer.style === 'solid') layer.setStyle(previous); }
+        else if (!layer.visible) layer.setVisible(previous);
+      }
+      this.saved.clear();
+      if (this.layers.follow) stage.target.yaw += delta(this.yaw - stage.target.yaw);
+    }
+    this.layers.emit();
+    this.model.emit();
+  }
+
+  draw(label, ready) {
+    const theme = this.app.theme, ctx = this.ctx;
+    const color = ready ? 'primary' : 'fg', signature = color + label;
+    if (signature === this.last) return;
+    this.last = signature;
+    this.ring.material.color.copy(theme.three[color]);
+    ctx.clearRect(0, 0, 512, 144);
+    ctx.font = '600 42px ' + theme.font.sans;
+    const width = Math.min(496, Math.ceil(ctx.measureText(label).width) + 60), x = 256 - width / 2;
+    ctx.beginPath();
+    ctx.roundRect(x, 6, width, 84, 19);
+    ctx.fillStyle = theme.c('bg', 0.93); ctx.fill();
+    ctx.strokeStyle = theme.c(color); ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = theme.c(color); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, 256, 49, width - 36);
+    ctx.beginPath(); ctx.moveTo(236, 104); ctx.lineTo(256, 130); ctx.lineTo(276, 104); ctx.fill();
+    this.texture.needsUpdate = true;
+  }
+
+  update(dt) {
+    const {model, layers, anchor} = this, {stage} = this.app;
+    anchor.visible = false;
+    if (!model.available || model.inspecting || model.stale) return;
+    const context = model.context, tf = layers.tf;
+    if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
+      // Soft three-quarter chase angle. Ignore the small side-to-side swing
+      // of a walking base. Orbiting or grabbing the stage ends follow.
+      const m = tf.lookup(layers.follow)?.elements;
+      if (m) {
+        const error = delta(-Math.atan2(m[1], m[0]) - 0.72 - stage.target.yaw);
+        if (Math.abs(error) > 0.09) stage.target.yaw += Math.sign(error) * Math.min(dt * 2.4, Math.abs(error) * dt * 3);
+      }
+    }
+    if (!tf.knows(context.frame_id) || tf.rootOf(context.frame_id) !== tf.root) return;
+    const pose = tf.lookup(context.frame_id), current = context.current;
+    const active = current?.state === 'running';
+    const target = active ? context.offers.find(o => sameStep(o, current.action)) : model.choice;
+    const pos = target?.position;
+    if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return;
+    anchor.position.fromArray(pos).applyMatrix4(pose);
+    const {center, scale} = stage.view;
+    if (stage.clipping && !stage.lifeSize && Math.hypot(anchor.position.x - center.x, anchor.position.y - center.y) * scale > stage.radius * 0.92) return;
+    const ready = !active && !model.reason(target);
+    this.draw(ready ? 'X   ' + target.label : target.object_name, ready);
+    const width = THREE.MathUtils.clamp(0.23 / scale, 0.35, 1.1);
+    this.badge.scale.set(width, width * 144 / 512, 1);
+    this.badge.position.z = 0.12;
+    this.ring.position.z = 0.018;
+    anchor.visible = true;
+  }
+}

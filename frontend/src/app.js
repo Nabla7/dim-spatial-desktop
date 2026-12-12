@@ -33,6 +33,9 @@ import {openKeyboard} from './panels/keyboard.js';
 import {openReplay, watchReplay} from './panels/replay.js';
 import {openScenes, watchScenes} from './panels/scenes.js';
 import {watchScreens} from './panels/screen.js';
+import {ActionView} from './scene/action-view.js';
+import {watchActions} from './panels/context-actions.js';
+import {openControl} from './panels/control.js';
 import {watchRecord} from './panels/record.js';
 
 const TABLE = new THREE.Vector3(0, 0.95, 0), FOV = 50;
@@ -85,6 +88,7 @@ export class App extends EventTarget {
     this.layers = new Layers(this);
     this.diagnostics = new Diagnostics(this);
     this.controls = new Controls(this);
+    this.actionView = new ActionView(this);
     this.replay = new Replay(this);
     this.replayScene = new ReplayScene(this);
     this.scenes = new Scenes(this);
@@ -115,6 +119,7 @@ export class App extends EventTarget {
     watchScenes(this);
     watchScreens(this);
     watchRecord(this);
+    watchActions(this, () => { if (!this.dock.has('control')) openControl(this); });
     this.reopen();
     this.blueprint.start();
     // The left side shows what matters now: the catalog while nothing runs, the modules once something does.
@@ -315,6 +320,7 @@ export class App extends EventTarget {
     this.replay.tick(now, dt);
     // A scene or a replayed episode has the table: the live layers wait until it is closed.
     if (this.scenes.active) this.sceneView.update(now, dt); else if (this.replay.active) this.replayScene.update(now); else this.layers.update(dt, now);
+    this.actionView.update(dt);
     this.dock.update(now, dt);
     this.backdrop.update(time / 1000, this.renderer);
     if (xrFrame) this.renderer.render(this.scene, this.camera); else this.renderFlat();

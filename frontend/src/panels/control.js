@@ -8,6 +8,7 @@ import {gateway} from '../data/gateway.js';
 import {brief, words} from '../util.js';
 import {FORM_ASK} from '../data/agents.js';
 import {codingAgent} from './agent.js';
+import {openActions} from './context-actions.js';
 import {openArmCalibration} from './arm-calibration.js';
 import {openModule} from './module.js';
 
@@ -353,6 +354,7 @@ export function openControl(app) {
     id, title: 'Control', glyph: 'robot', width: 0.46, height: app.dock.sideHeight(0.66), onClose: () => app.dock.close(id),
     draw(ui, content) {
       const armed = controls.armed;
+      panel.tools = controls.contextual.available ? [{id: 'routines', label: 'ROUTINES', onClick: () => openActions(app)}] : [];
       panel.tag = controls.estopLatched ? 'E-STOP' : armed ? 'ARMED' : 'INPUTS OFF';
       if (!armed) state.targets = {};
       if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
@@ -376,6 +378,9 @@ export function openControl(app) {
         ['set', 'SET', controls.numbers.length + controls.switches.length],
         ['joints', 'JOINTS', controls.joints.length], ['actions', 'ACTIONS', controls.actions.length],
       ].filter(([, , count]) => count > 0);
+      if (!tabs.length) {
+        ui.button(content.cutTop(58), 'Nearby actions and routines', () => openActions(app), {id: 'context', icon: 'play'}); return;
+      }
       if (!tabs.some(([key]) => key === state.tab)) state.tab = tabs[0][0];
       ui.chips(content.cutTop(36, 12), tabs.map(([key, label, count]) => [key, `${label} ${count}`]), state.tab, tab => { state.tab = tab; }, {id: 'tab', size: SIZE.xs});
       if (state.tab !== 'joints') controls.watchJoints(false);

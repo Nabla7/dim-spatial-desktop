@@ -9,6 +9,7 @@ import {gateway} from './gateway.js';
 import {MotionSpeeds} from './motion-speeds.js';
 import {XRControls} from './xr-controls.js';
 import {ArmHome} from './arm-home.js';
+import {ContextActions} from './context-actions.js';
 import {TaskControls} from './task-controls.js';
 import {rankDriveTargets} from './drive-routing.js';
 import {navigationTargets, navigationFrame} from './navigation.js';
@@ -57,6 +58,7 @@ export class Controls extends EventTarget {
     this.xr = new XRControls(this);
     this.armHome = new ArmHome(this);
     this.tasks = new TaskControls(this);
+    this.contextual = new ContextActions(this);
     app.blueprint.addEventListener('modules', () => this.discover());
     addEventListener('keydown', event => this.key(event, true));
     addEventListener('keyup', event => this.key(event, false));
@@ -88,6 +90,7 @@ export class Controls extends EventTarget {
     this.xr.discover(blueprint.modules);
     this.armHome.discover(blueprint.modules);
     this.tasks.discover(blueprint.modules);
+    this.contextual.discover(blueprint.modules);
     for (const module of blueprint.modules) for (const stream of module.streams) {
       if (!stream.key || !stream.type) continue;
       if (!found.has(stream.key)) found.set(stream.key, {key: stream.key, topic: stream.topic, type: stream.type, readers: [], writers: [], ports: []});
@@ -108,6 +111,7 @@ export class Controls extends EventTarget {
     if (!this.drives.some(target => target.key === this.driveKey)) this.driveKey = this.drives[0]?.key ?? null;
     this.actions = []; this.statuses = [];
     for (const module of blueprint.modules) for (const rpc of module.rpcs) {
+      if (module === this.contextual.provider?.module && ['interaction_state', 'list_actions', 'run_action', 'run_routine', 'cancel_run'].includes(rpc.name)) continue;
       if (module === this.armHome.provider && ['home_arms', 'cancel_arm_home'].includes(rpc.name)) continue;
       const pinned = this.pins[`${module.name}.${rpc.name}`], required = rpc.params.filter(param => param.required);
       // An action is an RPC that needs nothing typed: no required parameters, and not a getter. A pin overrides both.
@@ -122,7 +126,7 @@ export class Controls extends EventTarget {
     this.emit();
   }
 
-  get any() { return this.tasks.providers.length > 0 || this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
+  get any() { return this.contextual.available || this.tasks.providers.length > 0 || this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
 
   get settingNumbers() { const keys = this.motionSpeeds.keys; return this.numbers.filter(target => !keys.has(target.key)); }
 
@@ -151,6 +155,7 @@ export class Controls extends EventTarget {
     const was = this.armed;
     this.goalRequest = (this.goalRequest || 0) + 1;
     this.xr.stop();
+    this.contextual.disarm();
     void this.armHome.cancel();
     this.armed = false; this.aiming = null; this.held.clear();
     for (const input of Object.values(this.inputs)) input.fill(0);
@@ -328,6 +333,19 @@ export class Controls extends EventTarget {
   key(event, down) {
     if (!this.armed || this.app.text.active || event.metaKey || event.ctrlKey) return;
     const code = event.code;
+    if (down && !event.repeat && !event.altKey && !event.shiftKey && !event.isComposing
+        && this.app.dock?.has('context:deck') && this.contextual.choice) {
+      if (code === 'KeyX' && !this.contextual.reason()) {
+        event.preventDefault();
+        void this.contextual.start(this.contextual.choice, this.contextual.context.revision);
+        return;
+      }
+      if (code === 'BracketLeft' || code === 'BracketRight') {
+        event.preventDefault();
+        this.contextual.cycle(code === 'BracketLeft' ? -1 : 1);
+        return;
+      }
+    }
     if (!['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) return;
     event.preventDefault();
     if (code === 'Space') { if (down) this.stop(); return; }
