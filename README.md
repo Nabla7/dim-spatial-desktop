@@ -116,6 +116,34 @@ One app at a time may command a robot (the gateway's lease). The first command t
 another app such as Controller; if another app takes it back, the panel says so and your next press
 takes it again.
 
+### Nearby actions and routines
+
+An active provider can describe what's within reach and why a move is
+blocked. **Task view** brings the scene and robot into focus. **Map**
+restores your layers. The location marker follows the live coordinate
+frame. An arrow at the edge points to a destination outside the view.
+
+- Open **Control** and arm. Stop driving before interacting. Use **[**
+  and **]** to cycle actions, then **X** or the action button to start.
+- For a choice with several locations, click a dot in the scene, drag
+  the strip, or tap **,** and **.** to change the preview. The outline
+  shows the intended footprint. Dim amber positions are blocked. Only
+  the provider's actual targets are selectable. Confirm with **X**.
+- Open **Routines → Actions** for current measurements, reasons and
+  progress. **Build** checks the step order. Use **Target** to switch
+  destinations or drag the strip to store a particular spot. **Save**
+  records a version without moving. In **Saved**, click a name to edit
+  a copy. **Run** starts the chosen version.
+- Each step checks the current evidence again. **Cancel** requests a
+  stop of the current action. An interrupted grasp may still hold the
+  object. Check the measured state and available recovery actions.
+  **E-stop** stays in Control. The deck never changes a policy or arms
+  a robot on its own.
+
+**SIM TRUTH** identifies readings from the simulator. Availability and
+observed outcomes come from the connected robot. A saved sequence can
+be unavailable in a different workspace.
+
 ### Floor navigation and map rendering
 
 Open **Control → NAVIGATE**, arm the controls, select **CLICK FLOOR TO NAVIGATE**, then click the floor. In XR, point at the floor and press/release the primary button. Each selection sends one goal through the blueprint's discovered navigation input and the existing command lease. Remapped input ports work; the operator click input is listed before internal planner goals. Dragging, right-click panning, UI presses and cancelled gestures do not send goals. Scene previews and recorded episodes cannot be navigation targets. The goal uses the displayed map's fixed frame and floor height; it is not a terrain raycast.
