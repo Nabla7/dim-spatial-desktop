@@ -106,7 +106,8 @@ function drawProgress(ui, box, model) {
 function drawNearby(ui, box, model) {
   const {context, choice} = model;
   const visible = model.choices;
-  ui.heading(box.cutTop(34, 8), model.running ? 'Executing' : 'Nearby', words(context.state).toUpperCase());
+  const progress = model.running ? 'STEP ' + model.run.step + ' / ' + model.run.total : words(context.state).toUpperCase();
+  ui.heading(box.cutTop(34, 8), model.running ? 'Executing' : 'Nearby', progress);
   if (model.running) {
     for (const [i, action] of model.run.steps.entries()) {
       const offer = context.offers.find(item => sameStep(item, action)), active = i === model.run.step - 1;

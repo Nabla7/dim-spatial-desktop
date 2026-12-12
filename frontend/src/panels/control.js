@@ -359,23 +359,28 @@ export function openControl(app, {compact = false} = {}) {
     app.dock.swap(panel);
   }
 
-  function draw(ui, content) {
-    const armed = controls.armed;
+  function header(panel) {
     panel.tools = [
       ...(!compact && controls.contextual.available ? [{id: 'routines', label: 'ROUTINES', onClick: () => openActions(app)}] : []),
       {id: 'size', label: compact ? 'EXPAND' : 'COMPACT', onClick: resize},
     ];
-    panel.tag = controls.estopLatched ? 'E-STOP' : armed ? 'ARMED' : 'INPUTS OFF';
+    panel.tag = controls.estopLatched ? 'E-STOP' : controls.armed ? 'ARMED' : 'INPUTS OFF';
+  }
+
+  function draw(ui, content) {
+    const armed = controls.armed;
     if (!armed) state.targets = {};
     if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
     const top = content.cutTop(52, 12);
     ui.button(top.cutRight(150, 10), 'E-STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true});
-    ui.button(top, armed ? 'ARMED · press to disable input' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
+    const label = compact ? 'DISARM INPUT' : 'ARMED · press to disable input';
+    ui.button(top, armed ? label : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
     if (compact) {
       const task = controls.tasks.tasks.find(t => t.error || t.value?.fault_reason) || controls.tasks.tasks[0];
       const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || controls.blocked;
       const mode = task?.value?.control_state || task?.value?.state;
-      const hints = [mode, task?.value?.dry_run ? 'Dry run' : '', controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
+      const output = task?.value?.dry_run === undefined ? '' : task.value.dry_run ? 'Dry run' : 'Live output';
+      const hints = [mode && words(mode).toUpperCase(), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
       const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
       ui.wrap(fault || info, content, {size: SIZE.xs, color: ui.tone(fault ? 'danger' : 'fg'), maxLines: 2});
       return;
@@ -415,7 +420,8 @@ export function openControl(app, {compact = false} = {}) {
       id, title: 'Control', glyph: 'robot', width: compact ? 0.33 : 0.46,
       height: compact ? 0.13 : app.dock.sideHeight(0.66), onClose: () => app.dock.close(id), draw,
     });
-    const update = () => next.invalidate(), opts = {signal: next.signal};
+    header(next);
+    const update = () => { header(next); next.invalidate(); }, opts = {signal: next.signal};
     for (const type of ['change', 'drive', 'joints', 'status']) controls.addEventListener(type, update, opts);
     app.xr.addEventListener('change', update, opts);
     next.onDispose = () => {
