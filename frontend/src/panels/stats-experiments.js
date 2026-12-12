@@ -82,5 +82,6 @@ export function experimentView(panel) {
       return y - inner.y;
     });
   }
-  return {draw, refresh: () => { if (Date.now() - state.last >= 5000) load(); }, close: () => { state.closed = true; }};
+  return {draw, hasData: () => !!state.data, snapshot: () => state.data ? structuredClone(state.data) : null,
+    refresh: () => { if (Date.now() - state.last >= 5000) load(); }, close: () => { state.closed = true; }};
 }

@@ -10,8 +10,14 @@ const {Ui} = await import('../frontend/src/ui/holo.js');
 const {gateway} = await import('../frontend/src/data/gateway.js');
 hook.deregister();
 
-test('all Stats tabs draw measured/missing values; freeze and close remain read-only', () => {
+test('all Stats tabs draw measured/missing values; freeze and close remain read-only', async () => {
   const original = gateway.log, originalCall = gateway.callRpc;
+  const originalList = gateway.experiments.list, originalGet = gateway.experiments.get;
+  gateway.experiments.list = async () => ({sessions: [{id: 'test', folder: '/session'}]});
+  gateway.experiments.get = async () => ({id: 'test', task: 'Frozen task', status: 'scored',
+    budget: {max_candidates: 24, dev_trials: 3, heldout_trials: 5}, metric: 'success', direction: 'maximize',
+    frozenCandidate: 1, heldoutScore: 1, bestDevelopmentCandidate: 1, notes: [], readAt: new Date().toISOString(),
+    candidates: [{number: 1, hypothesis: 'Measured change', dev: {mean: 1, count: 3}, heldout: {mean: 1, count: 5}, trials: []}]});
   gateway.log = () => new Promise(() => {});
   globalThis.Path2D = class { constructor(value) { assert.ok(!value.includes('NaN')); } };
   const labels = [], calls = [];
@@ -40,7 +46,15 @@ test('all Stats tabs draw measured/missing values; freeze and close remain read-
     panel.regions.find(r=>r.id==='stats-freeze').onClick(); draw();
     assert.ok(labels.some(x=>x.startsWith('FROZEN')));
     assert.ok(labels.some(x=>x.includes('2 modules')));
+    panel.regions.find(r => r.id === 'stats-tab:experiments').onClick();
+    await new Promise(resolve => setImmediate(resolve)); draw();
+    assert.ok(labels.includes('EXPERIMENT EVIDENCE · read only'));
+    assert.ok(labels.some(x => x.includes('heldout mean 1.000')));
+    assert.equal(panel.regions.some(r => r.id === 'stats-freeze'), false);
+    assert.equal(panel.regions.some(r => r.id === 'stats-history'), false);
+    panel.regions.find(r => r.id === 'stats-tab:overview').onClick(); draw();
+    assert.ok(labels.some(x => x.startsWith('FROZEN')));
     panel.onDispose();
     assert.deepEqual(calls,[]);
-  } finally { gateway.log=original; gateway.callRpc=originalCall; delete globalThis.Path2D; }
+  } finally { gateway.log=original; gateway.callRpc=originalCall; gateway.experiments.list=originalList; gateway.experiments.get=originalGet; delete globalThis.Path2D; panel?.onDispose(); }
 });
