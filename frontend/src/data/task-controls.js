@@ -1,5 +1,6 @@
 // Task lifecycle controls come from the coordinator's declared task API, not robot names.
 import {gateway} from './gateway.js';
+import {choiceOptions} from './rpc-choices.js';
 
 export class TaskControls {
   constructor(controls) {
@@ -39,12 +40,18 @@ export class TaskControls {
         if (generation !== this.generation) return;
         this.tasks = groups.flat(); this.loaded = true;
       }
-      await Promise.all(this.tasks.filter(task => task.commands.status && !task.busy).map(async task => {
-        try {
-          const value = await this.call(task.module, 'task_invoke', {task_name: task.name, method: 'status', kwargs: {}});
-          if (generation !== this.generation || task.busy) return;
-          task.value = value; task.error = null; task.updatedAt = performance.now();
-        } catch (error) { if (generation === this.generation) task.error = error.message; }
+      await Promise.all(this.tasks.filter(task => !task.busy).map(async task => {
+        await Promise.all([
+          this.readModeChoices(task, generation),
+          (async () => {
+            if (!task.commands.status) return;
+            try {
+              const value = await this.call(task.module, 'task_invoke', {task_name: task.name, method: 'status', kwargs: {}});
+              if (generation !== this.generation || task.busy) return;
+              task.value = value; task.error = null; task.updatedAt = performance.now();
+            } catch (error) { if (generation === this.generation) task.error = error.message; }
+          })(),
+        ]);
       }));
       if (generation === this.generation) this.error = null;
     } catch (error) { if (generation === this.generation) this.error = error.message; }
@@ -59,15 +66,44 @@ export class TaskControls {
       && (!task.commands.status || (task.value && performance.now() - task.updatedAt < 5000));
   }
 
-  modeChoices(task) {
+  modeParameter(task) {
     const parameters = task.commands.set_mode?.parameters || [];
-    const mode = parameters.find(parameter => parameter.name === 'mode');
-    if (parameters.some(parameter => parameter.name !== 'mode' && parameter.required)) return [];
-    return Array.isArray(mode?.choices) ? mode.choices.filter(value => typeof value === 'string') : [];
+    if (parameters.some(parameter => parameter.name !== 'mode' && parameter.required)) return null;
+    return parameters.find(parameter => parameter.name === 'mode');
+  }
+
+  async readModeChoices(task, generation) {
+    const parameter = this.modeParameter(task), provider = parameter?.choices_from;
+    if (!provider) return;
+    try {
+      const declared = task.commands[provider]?.parameters;
+      if (!Array.isArray(declared) || declared.some(param => param.required)) {
+        throw new Error('Choice provider is not a declared zero-argument command');
+      }
+      const values = await this.call(task.module, 'task_invoke', {task_name: task.name, method: provider, kwargs: {}});
+      const options = choiceOptions(values, parameter);
+      if (generation !== this.generation || task.busy) return;
+      task.modeOptions = options; task.modeError = null;
+    } catch (error) {
+      if (generation !== this.generation) return;
+      task.modeOptions = null; task.modeError = `Mode choices: ${error.message}`;
+    }
+  }
+
+  modeChoices(task) {
+    const parameter = this.modeParameter(task);
+    if (!parameter) return [];
+    if (parameter.choices_from) return task.modeOptions?.choices || [];
+    return Array.isArray(parameter.choices) ? parameter.choices : [];
+  }
+
+  modeLabel(task, mode) {
+    return task.modeOptions?.choiceLabels[this.modeChoices(task).indexOf(mode)] ?? String(mode);
   }
 
   async invoke(task, method, kwargs = {}) {
     if (!this.canInvoke(task, method)) return false;
+    if (method === 'set_mode' && !this.modeChoices(task).includes(kwargs.mode)) return false;
     const generation = this.generation;
     task.busy = true; task.actionError = null; this.controls.emit();
     try {

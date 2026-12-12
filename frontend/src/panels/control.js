@@ -67,10 +67,11 @@ export function openControl(app) {
           {id: `task:${task.key}:dry-run`, enabled: tasks.canInvoke(task, 'set_dry_run')}); y += 46;
       }
       const modes = tasks.modeChoices(task);
+      if (task.modeError) note(task.modeError, 'warn');
       for (let index = 0; index < modes.length; index += 2) {
         for (const [column, mode] of modes.slice(index, index + 2).entries()) {
           const width = (inner.w - 8) / 2;
-          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(mode),
+          ui.button(new Rect(inner.x + column * (width + 8), y, width, 40), words(tasks.modeLabel(task, mode)),
             () => tasks.invoke(task, 'set_mode', {mode}),
             {id: `task:${task.key}:mode:${mode}`, on: value?.reference_mode === mode,
               enabled: tasks.canInvoke(task, 'set_mode'), size: SIZE.sm});

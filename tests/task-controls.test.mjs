@@ -91,3 +91,91 @@ test('finite task modes come from metadata and require an explicit armed selecti
   task.commands.set_mode.parameters.push({name: 'required_context', required: true});
   assert.deepEqual(tasks.modeChoices(task), []);
 });
+
+function dynamicModes(t, modes = ['hold', 'walk', 'three_point']) {
+  const context = setup(t), {tasks, calls} = context;
+  const commands = {
+    status: {parameters: []}, activate: {parameters: []},
+    set_mode: {parameters: [{name: 'mode', type: 'str', required: true, choices: null, choices_from: 'list_modes'}]},
+    list_modes: {parameters: []},
+  };
+  const response = {modes, reject: false};
+  t.mock.method(gateway, 'callRpc', async (id, method, args) => {
+    calls.push({id, method, args});
+    if (method === 'list_tasks') return {ok: true, result: ['balance']};
+    if (method === 'describe_task') return {ok: true, result: {commands}};
+    if (args.method === 'list_modes') return response.reject
+      ? {ok: false, error: 'choices unavailable'} : {ok: true, result: response.modes};
+    return {ok: true, result: args.method === 'status' ? {armed: true, reference_mode: 'hold'} : true};
+  });
+  return {...context, commands, response};
+}
+
+test('dynamic modes resolve through their declared task provider without activating', async t => {
+  const {tasks, controls, calls, response} = dynamicModes(t);
+  await tasks.refresh();
+  const task = tasks.tasks[0];
+  assert.deepEqual(tasks.modeChoices(task), ['hold', 'walk', 'three_point']);
+  assert.ok(calls.every(call => !['set_mode', 'activate'].includes(call.args.method)));
+  assert.deepEqual(calls.find(call => call.args.method === 'list_modes').args,
+    {task_name: 'balance', method: 'list_modes', kwargs: {}});
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'walk'}), false);
+  controls.armed = true;
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'walk'}), true);
+  assert.deepEqual(calls.find(call => call.args.method === 'set_mode').args.kwargs, {mode: 'walk'});
+  response.modes = ['hold']; await tasks.refresh();
+  assert.deepEqual(tasks.modeChoices(task), ['hold']);
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'walk'}), false);
+  assert.equal(calls.filter(call => call.args.method === 'set_mode').length, 1);
+});
+
+test('choice failures remove stale modes, remain visible, and recover on the next read', async t => {
+  const {tasks, controls, response} = dynamicModes(t);
+  await tasks.refresh(); controls.armed = true;
+  const task = tasks.tasks[0];
+  response.reject = true; await tasks.refresh();
+  assert.deepEqual(tasks.modeChoices(task), []);
+  assert.match(task.modeError, /choices unavailable/);
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 'hold'}), false);
+  response.reject = false; response.modes = ['hold']; await tasks.refresh();
+  assert.equal(task.modeError, null);
+  assert.deepEqual(tasks.modeChoices(task), ['hold']);
+});
+
+test('only declared zero-argument choice providers are read', async t => {
+  const {tasks, commands, calls} = dynamicModes(t);
+  commands.list_modes.parameters = [{name: 'context', required: true}];
+  await tasks.refresh();
+  assert.deepEqual(tasks.modeChoices(tasks.tasks[0]), []);
+  assert.match(tasks.tasks[0].modeError, /declared zero-argument/);
+  assert.ok(calls.every(call => call.args.method !== 'list_modes'));
+  delete commands.list_modes; await tasks.refresh();
+  assert.deepEqual(tasks.modeChoices(tasks.tasks[0]), []);
+  assert.ok(calls.every(call => call.args.method !== 'list_modes'));
+});
+
+test('labeled numeric modes keep backend values and reject malformed choices', async t => {
+  const {tasks, controls, calls, response} = dynamicModes(t, {Idle: 0, Walk: 2});
+  await tasks.refresh(); controls.armed = true;
+  const task = tasks.tasks[0];
+  assert.deepEqual(tasks.modeChoices(task), [0, 2]);
+  assert.equal(tasks.modeLabel(task, 2), 'Walk');
+  assert.equal(await tasks.invoke(task, 'set_mode', {mode: 2}), true);
+  assert.deepEqual(calls.find(call => call.args.method === 'set_mode').args.kwargs, {mode: 2});
+  response.modes = {bad: {}}; await tasks.refresh();
+  assert.deepEqual(tasks.modeChoices(task), []);
+  assert.match(task.modeError, /scalar values/);
+});
+
+test('a late choices reply cannot populate the next run', async t => {
+  const {tasks, controls, provider} = dynamicModes(t);
+  await tasks.refresh();
+  let finish;
+  t.mock.method(gateway, 'callRpc', async (id, method, args) => args.method === 'list_modes'
+    ? new Promise(resolve => { finish = resolve; }) : {ok: true, result: {armed: true}});
+  const pending = tasks.refresh();
+  assert.equal(typeof finish, 'function');
+  controls.app.blueprint.runId = 'two'; tasks.discover([provider]);
+  finish({ok: true, result: ['old_mode']}); await pending;
+  assert.deepEqual(tasks.tasks, []); assert.equal(tasks.loaded, false);
+});
