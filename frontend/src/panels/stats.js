@@ -6,6 +6,7 @@ import {gateway} from '../data/gateway.js';
 import {number, finite, findings, cameraFinding, foldLogs} from '../data/stats-model.js';
 import {drawStatsGraph} from './stats-graph.js';
 import {openModule} from './module.js';
+import {experimentView} from './stats-experiments.js';
 
 const KEEP = 90;
 const bytes = (value, suffix = '') => finite(value) ? value === 0 ? `0 B${suffix}` : formatBytes(value, suffix) : '—';
@@ -43,17 +44,19 @@ export function openStats(app) {
         }
       } catch (error) { state.logError = error.message; }
       if (state.stopped) return;
+      if (state.tab === 'experiments') experiments.refresh();
       capture();
       await new Promise(resolve => setTimeout(resolve, document.hidden ? 5000 : 2000));
     }
   }
   function exportEvidence() {
-    const report = {schema: 'spatial-stats/1', exportedAt: new Date().toISOString(), selected: state.frozen || state.history.at(-1), history: state.history,
+    const experiment = state.tab === 'experiments';
+    const report = experiment ? {schema: 'spatial-experiment/1', exportedAt: new Date().toISOString(), session: experiments.snapshot()} : {schema: 'spatial-stats/1', exportedAt: new Date().toISOString(), selected: state.frozen || state.history.at(-1), history: state.history,
       limitations: ['Topic rates are observer measurements, not subscriber queue depth.', 'Process CPU uses one core = 100%; host CPU is normalized across cores.', 'GPU availability and CPU placement depend on OS support.', 'Logs contain run warnings/errors, not the OS unified log.']};
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: 'application/json'}));
-    const link = document.createElement('a'); link.href = url; link.download = `spatial-stats-${new Date().toISOString().replaceAll(':', '-')}.json`; link.click();
+    const link = document.createElement('a'); link.href = url; link.download = `spatial-${experiment ? 'experiment' : 'stats'}-${new Date().toISOString().replaceAll(':', '-')}.json`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-    app.toast?.('Diagnostics exported: selected sample and bounded history.', 'info');
+    app.toast?.(experiment ? 'Experiment exported: candidate measurements and evidence links.' : 'Diagnostics exported: selected sample and bounded history.', 'info');
   }
   function drawOverview(ui, inner, s) {
     let y = inner.y;
@@ -192,19 +195,22 @@ export function openStats(app) {
     id, title: 'Stats', glyph: 'pulse', width: .68, height: .58, onClose: () => app.dock.close(id),
     draw(ui, content) {
       const s = state.frozen || state.history.at(-1);
+      const experiment = state.tab === 'experiments';
       const top = content.cutTop(32, 8);
-      ui.button(top.cutRight(100, 8), 'EXPORT', exportEvidence, {id: 'stats-export', size: SIZE.xs, enabled: !!s});
-      ui.button(top.cutRight(100, 8), state.frozen ? 'LIVE' : 'FREEZE', () => { if (state.frozen) { state.frozen = null; state.frozenWindow = null; } else { state.frozenWindow = state.history.slice(); state.frozen = state.frozenWindow.at(-1); } }, {id: 'stats-freeze', size: SIZE.xs, enabled: !!s, tone: state.frozen ? 'warn' : 'primary'});
-      text(ui, s ? `${state.frozen ? 'FROZEN' : 'LIVE'} ${time(s.at)} · ${state.history.length} samples` : 'Collecting diagnostics…', top.x, top.cy, top.w, state.frozen ? 'warn' : 'primary');
-      if (state.frozen && state.frozenWindow?.length > 1) ui.slider(content.cutTop(30, 8), Math.max(0, state.frozenWindow.indexOf(state.frozen)), 0, state.frozenWindow.length - 1, index => { state.frozen = state.frozenWindow[Math.round(index)]; }, {id: 'stats-history', step: 1, format: index => time(state.frozenWindow[Math.round(index)].at)});
-      ui.chips(content.cutTop(36, 10), [['overview', 'OVERVIEW'], ['graph', 'GRAPH'], ['system', 'SYSTEM'], ['processes', 'WORKERS'], ['streams', 'STREAMS'], ['events', 'EVENTS']], state.tab, tab => { state.tab = tab; }, {id: 'stats-tab', size: SIZE.xs});
+      ui.button(top.cutRight(100, 8), 'EXPORT', exportEvidence, {id: 'stats-export', size: SIZE.xs, enabled: experiment ? experiments.hasData() : !!s});
+      if (!experiment) ui.button(top.cutRight(100, 8), state.frozen ? 'LIVE' : 'FREEZE', () => { if (state.frozen) { state.frozen = null; state.frozenWindow = null; } else { state.frozenWindow = state.history.slice(); state.frozen = state.frozenWindow.at(-1); } }, {id: 'stats-freeze', size: SIZE.xs, enabled: !!s, tone: state.frozen ? 'warn' : 'primary'});
+      text(ui, experiment ? 'EXPERIMENT EVIDENCE · read only' : s ? `${state.frozen ? 'FROZEN' : 'LIVE'} ${time(s.at)} · ${state.history.length} samples` : 'Collecting diagnostics…', top.x, top.cy, top.w, !experiment && state.frozen ? 'warn' : 'primary');
+      if (!experiment && state.frozen && state.frozenWindow?.length > 1) ui.slider(content.cutTop(30, 8), Math.max(0, state.frozenWindow.indexOf(state.frozen)), 0, state.frozenWindow.length - 1, index => { state.frozen = state.frozenWindow[Math.round(index)]; }, {id: 'stats-history', step: 1, format: index => time(state.frozenWindow[Math.round(index)].at)});
+      ui.chips(content.cutTop(36, 10), [['overview', 'OVERVIEW'], ['graph', 'GRAPH'], ['system', 'SYSTEM'], ['processes', 'WORKERS'], ['streams', 'STREAMS'], ['events', 'EVENTS'], ['experiments', 'EXPERIMENTS']], state.tab, tab => { state.tab = tab; if (tab === 'experiments') experiments.refresh(); }, {id: 'stats-tab', size: SIZE.xs});
+      if (state.tab === 'experiments') { experiments.draw(ui, content); return; }
       if (!s) { ui.empty(content, 'Collecting measurements…'); return; }
       if (state.tab === 'graph') { drawStatsGraph(ui, content, s, state.graph, app); return; }
       const draws = {overview: drawOverview, system: drawSystem, processes: drawProcesses, streams: drawStreams, events: drawEvents};
       ui.scroll(content, state.tab, inner => draws[state.tab](ui, inner, s));
     },
   });
-  panel.onDispose = () => { state.stopped = true; };
+  const experiments = experimentView(panel);
+  panel.onDispose = () => { state.stopped = true; experiments.close(); };
   capture(); poll();
   return app.dock.open(panel, 'right');
 }
