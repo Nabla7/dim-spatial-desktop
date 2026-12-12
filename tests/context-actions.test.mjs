@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples} from '../frontend/src/data/context-actions.js';
+import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples, sceneChoices} from '../frontend/src/data/context-actions.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -241,4 +241,33 @@ test('Saved lists sequences for these targets first and keeps pointer order on c
     assert.match(result.at(-1).reason, /unavailable/);
   }
   assert.deepEqual(routines, [away, a, b]);
+});
+
+
+test('only distinct offered positions get markers and a placement strip keeps its own handles', () => {
+  const box = {...pick, position: [1, 2, 0.75]};
+  const glass = {...box, target: 'glass', position: [1.18, 2, 0.75]};
+  const choices = [box, glass, {...glass, verb: 'look'}, {...box, target: 'near', position: [1.04, 2, 0.75]},
+    {...box, target: 'unknown', position: null}, {...box, target: 'far', reason: 'Too far', position: [2,3,0]}];
+  assert.deepEqual(sceneChoices(choices, box), [glass]);
+  assert.deepEqual(sceneChoices(choices, {...box, region: 'slot'}), []);
+  assert.deepEqual(sceneChoices(choices, pick), []);
+  assert.throws(() => readMenu(JSON.stringify({...menu, context: {...menu.context, offers: [{...pick, position: [0,1]}]}})));
+});
+
+test('a scene selection only previews, follows the menu revision and needs a fresh X gesture', async t => {
+  const {post, controls, model, calls, x} = setup(t);
+  const crate = {...pick, position: [1, 1, 0.75]};
+  const cup = {...pick, target: 'cup', position: [1.22, 1, 0.75]};
+  const show = revision => post({...menu, context: {...menu.context, revision, offers: [crate, cup]}});
+  show('r1'); controls.arm(true);
+  const [offer] = sceneChoices(model.choices, model.choice);
+  show('r2'); model.choose(offer, 'r1');
+  assert.equal(model.choice.target, 'crate');
+  model.choose(offer, 'r2');
+  assert.equal(model.choice.target, 'cup');
+  await tick();
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.deepEqual(calls.map(c => c.kwargs), [{verb:'grasp', target:'cup', revision:'r2'}]);
 });

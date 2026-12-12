@@ -30,7 +30,7 @@ const validSteps = steps => Array.isArray(steps) && steps.length > 0 && steps.le
 const coords = (value, n) => Array.isArray(value) && value.length === n && value.every(Number.isFinite);
 function validGeometry(offer) {
   if (offer.region != null && (!offer.region || typeof offer.region !== 'string')) return false;
-  if (offer.region || offer.footprint != null) {
+  if (offer.position != null || offer.region || offer.footprint != null) {
     if (!coords(offer.position, 3)) return false;
   }
   const points = offer.footprint;
@@ -55,6 +55,22 @@ export function groupOffers(offers, selected = null) {
       || [points[0], points.at(-1), ...points].find(o => !o.reason) || offer);
   }
   return result;
+}
+
+// Match the available choices on the deck. A press on a world marker
+// previews that choice. Regions keep their finer placement controls.
+export function sceneChoices(choices, focus) {
+  if (focus?.region || !coords(focus?.position, 3)) return [];
+  const visible = [];
+  for (const offer of choices) {
+    if (offer.reason || sameStep(offer, focus) || !coords(offer.position, 3)) continue;
+    // Keep stacked choices (e.g. pick and inspect) in the deck.
+    if ([focus, ...visible].some(other =>
+      Math.hypot(...offer.position.map((v, i) => v - other.position[i])) < 0.1)) continue;
+    visible.push(offer);
+    if (visible.length === 8) break;
+  }
+  return visible;
 }
 
 export function readMenu(data) {

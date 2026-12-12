@@ -70,7 +70,7 @@ test('the cue follows the measured transform, points to distant targets and clea
   const viewCenter = new THREE.Vector3();
   const tf = {root: 'map', knows: () => true, rootOf: () => 'map', lookup: () => pose};
   const stage = {view: {center: viewCenter, scale: 0.4}, clipping: true, radius: 0.5};
-  Object.assign(view, {model, layers: {tf}, app: {stage}, draw() {}, active: true,
+  Object.assign(view, {model, layers: {tf}, app: {stage, dock: {has: () => false}}, pins: new Map(), draw() {}, active: true,
     outline: new THREE.LineLoop(), anchor: new THREE.Group(), badge: new THREE.Sprite(), arrow: new THREE.Mesh(), ring: new THREE.Mesh()});
   view.update(0.01);
   assert.ok(view.arrow.visible && !view.ring.visible);
@@ -103,7 +103,8 @@ test('a scene hit previews the nearest offered point in a rotated frame, and dis
   let click;
   const app = {stage:{view:{center:new THREE.Vector3(),scale:0.4},radius:1},dock:{has:()=>true},
     theme:{three:colors}, pointers:{pick(_dots, h){click=h.onClick;}}};
-  Object.assign(view, {model, layers:{tf,root}, app, draw() {}, active:true,
+  app.controls = {};
+  Object.assign(view, {model, layers:{tf,root}, app, pins: new Map(), draw() {}, active:true,
     outline:new THREE.LineLoop(),anchor:new THREE.Group(),badge:new THREE.Sprite(),arrow:new THREE.Mesh(),ring:new THREE.Mesh()});
   view.update(0.01);
   assert.ok(view.spots.visible && view.outline.visible && !view.ring.visible);
@@ -124,7 +125,7 @@ test('Room preserves the operator view, follows a robot and yields to XR and man
   const layers = {framed: true, follow: null, autoFollow: true, emit() {}, robotModel: () => ({bounds: () => size}),
     setFollow(on) { this.follow = on ? 'base' : null; this.autoFollow = false; }};
   const model = {available: true, stale: true, emit() {}};
-  Object.assign(view, {model, layers, app: {stage, xr: {}}, active: true, anchor: {}, outline: {}});
+  Object.assign(view, {model, layers, app: {stage, xr: {}}, pins: new Map(), active: true, anchor: {}, outline: {}});
   view.widen(true);
   assert.equal(layers.follow, 'base');
   assert.equal(stage.table.visible, false);
@@ -171,4 +172,33 @@ test('Room preserves the operator view, follows a robot and yields to XR and man
   assert.equal(target.center.z, 0.15);
   assert.equal(target.yaw, -0.5);
   assert.equal(layers.autoFollow, false);
+});
+
+
+test('other scene choices are selectable in TF, and release cannot cross a revision or a provider', () => {
+  const view = Object.create(ActionView.prototype), calls = [], handlers = new Map();
+  const offer = {verb:'slide', target:'can', position:[0.1, 0.2, 0.3]};
+  const model = {context:{revision:'r1'}, provider:{}, emit() {}, choose: (o,r) => calls.push([o.target,r])};
+  const layers = {root:new THREE.Group()};
+  const app = {pointers:{pick:(o,h)=>handlers.set(o,h),unpick:o=>handlers.delete(o)},
+    stage:{view:{scale:0.4}},theme:{three:{bg:new THREE.Color('black'),primary:new THREE.Color('cyan')}}};
+  Object.assign(view, {model, layers, app, pins:new Map()});
+  const pose = new THREE.Matrix4().makeRotationZ(Math.PI / 2);
+  const draw = (limit=1) => view.refreshPins(pose, [offer], new THREE.Vector3(), limit);
+  draw();
+  const [mesh, first] = [...handlers][0];
+  assert.ok(mesh.position.distanceTo(new THREE.Vector3(-0.2,0.1,0.3)) < 1e-8);
+  first.onHover(true); assert.equal(view.hovered.offer.target, 'can');
+  first.onClick(); assert.deepEqual(calls, [['can','r1']]);
+  model.context.revision = 'r2'; draw();
+  assert.ok(!handlers.has(mesh) && !view.hovered);
+  first.onClick();
+  const second = [...handlers.values()][0];
+  model.provider = {}; draw(); second.onClick();
+  draw(0.1);
+  [...handlers.values()][0].onClick();
+  assert.equal(calls.length, 1);
+  view.refreshPins(null, []);
+  assert.equal(layers.root.children.length, 0);
+  assert.equal(handlers.size, 0);
 });

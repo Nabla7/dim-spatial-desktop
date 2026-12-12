@@ -86,7 +86,9 @@ function openDeck(app, control, dismiss) {
       // Keep the rejection in the progress panel. A stale failure must not
       // conceal a new recovery option or changing grip/support evidence.
       const problem = model.error || (stale || !running ? reason : null);
+      const pointed = view.hovered?.mesh.visible && view.hovered.offer;
       const message = running ? words(run.detail) + '   /   ' + context.detail
+        : pointed ? 'Select   /   ' + pointed.label + '   ·   ' + pointed.object_name
         : (!choice && run ? words(run.state) + '   /   ' + run.detail : context?.detail);
       detail(ui, content.inset(12, 0), problem || message, problem ? 'warn' : 'fg', SIZE.sm);
     },

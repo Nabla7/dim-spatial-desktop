@@ -2,7 +2,7 @@
 // renderer. The original layer selection comes back on exit. Manual changes
 // in Layers take precedence over this view.
 import * as THREE from 'three';
-import {regionSamples, sameStep} from '../data/context-actions.js';
+import {regionSamples, sameStep, sceneChoices} from '../data/context-actions.js';
 
 const delta = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
@@ -35,6 +35,7 @@ export class ActionView {
     this.outline.visible = false;
     this.anchor.add(this.outline);
     this.spots = null;
+    this.pins = new Map(); this.hovered = null;
     // Keep an off-table cue inside the hexagon, pointing along the actual
     // displacement in the current TF root. A cue never changes a target.
     const tip = new THREE.Shape();
@@ -250,12 +251,65 @@ export class ActionView {
     dots.visible = true;
   }
 
+  // A separate pick object per offer keeps a release on a different
+  // revision, target or provider from changing the operator's selection.
+  refreshPins(pose, choices, center, limit) {
+    const {app, model, pins} = this;
+    const revision = model.context?.revision, provider = model.provider;
+    for (const [key, pin] of pins) {
+      if (pin.provider === provider && pin.revision === revision && choices.some(o => sameStep(o, pin.offer))) continue;
+      app.pointers.unpick(pin.mesh);
+      pin.mesh.removeFromParent();
+      pins.delete(key);
+      if (this.hovered === pin) { this.hovered = null; model.emit(); }
+    }
+    if (!choices.length) return;
+    this.pinGeometry ??= new THREE.SphereGeometry(1, 16, 10);
+    const paint = () => new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, transparent: true});
+    this.pinEdge ??= paint(); this.pinFill ??= paint();
+    this.pinEdge.color.copy(app.theme.three.bg);
+    this.pinFill.color.copy(app.theme.three.primary);
+    for (const offer of choices) {
+      const key = JSON.stringify([offer.verb, offer.target]);
+      let pin = pins.get(key);
+      if (!pin) {
+        const mesh = new THREE.Mesh(this.pinGeometry, this.pinEdge);
+        mesh.renderOrder = 14;
+        const dot = new THREE.Mesh(this.pinGeometry, this.pinFill);
+        dot.renderOrder = 15; dot.scale.setScalar(0.7);
+        mesh.add(dot);
+        this.layers.root.add(mesh);
+        pin = {mesh, revision, provider, offer};
+        pins.set(key, pin);
+        app.pointers.pick(mesh, {
+          onHover: on => {
+            if (pins.get(key) !== pin) return;
+            if (on) this.hovered = pin;
+            else if (this.hovered === pin) this.hovered = null;
+            model.emit();
+          },
+          onClick: () => {
+            if (mesh.visible && pins.get(key) === pin && provider === model.provider && !model.inspecting)
+              model.choose(pin.offer, revision);
+          },
+        });
+      }
+      pin.offer = offer;
+      const {mesh} = pin;
+      mesh.position.fromArray(offer.position).applyMatrix4(pose);
+      mesh.visible = Math.hypot(mesh.position.x - center.x, mesh.position.y - center.y) < limit;
+      const radius = THREE.MathUtils.clamp(0.012 / app.stage.view.scale, 0.026, 0.052);
+      mesh.scale.setScalar(radius * (this.hovered === pin ? 1.24 : 1));
+    }
+  }
+
   update(dt) {
     const {model, layers, anchor} = this, {stage} = this.app;
     anchor.visible = this.outline.visible = false;
     if (this.spots) this.spots.visible = false;
     if (this.room && (!this.canWiden || !model.available || stage.clipping)) this.widen(false);
-    if (!model.available || model.inspecting || model.stale) return;
+    const clear = () => { if (this.pins.size) this.refreshPins(null, []); };
+    if (!model.available || model.inspecting || model.stale) return clear();
     const context = model.context, tf = layers.tf;
     if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
       // Soft three-quarter chase angle. Ignore the small side-to-side swing
@@ -275,17 +329,21 @@ export class ActionView {
         if (Math.abs(error) > 0.09) stage.target.yaw += Math.sign(error) * Math.min(dt * 2.4, Math.abs(error) * dt * 3);
       }
     }
-    if (!tf.knows(context.frame_id) || tf.rootOf(context.frame_id) !== tf.root) return;
+    if (!tf.knows(context.frame_id) || tf.rootOf(context.frame_id) !== tf.root) return clear();
     const pose = tf.lookup(context.frame_id), current = context.current;
     const active = current?.state === 'running';
     const target = active ? context.offers.find(o => sameStep(o, current.action)) : model.choice;
     const pos = target?.position;
-    if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return;
+    if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return clear();
     anchor.position.fromArray(pos).applyMatrix4(pose);
     const {center, scale} = stage.view;
     const dx = anchor.position.x - center.x, dy = anchor.position.y - center.y;
     const limit = stage.radius * 0.76 / scale, range = Math.hypot(dx, dy);
     const far = stage.clipping && !stage.lifeSize && range > limit;
+    const visible = this.active && !active && !model.running && !model.pending && this.app.dock.has('context:deck')
+      && !this.app.controls.moving && !this.app.controls.aiming;
+    if (visible) this.refreshPins(pose, sceneChoices(model.choices, target), center, stage.clipping && !stage.lifeSize ? limit : Infinity);
+    else clear();
     // The deck shows progress. Keep the grasp, placement and feet unobscured.
     if (active && !far) return;
     if (far) {
@@ -302,6 +360,7 @@ export class ActionView {
     this.badge.scale.set(width, width * 144 / 512, 1);
     this.badge.position.z = far ? 0.045 / scale : this.room ? 0.27 : 0.23;
     this.ring.position.z = 0.018;
+    this.ring.scale.setScalar(this.pins.size ? 0.62 : 1);
     this.ring.visible = !far;
     this.arrow.visible = far;
     if (!far && !model.running && !model.pending && (target.footprint || target.region) && model.options.includes(target))
