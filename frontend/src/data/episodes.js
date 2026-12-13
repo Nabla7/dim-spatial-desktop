@@ -51,6 +51,7 @@ export class Episodes extends EventTarget {
     this.began = null;
     this.log = [];             // the episodes that ended while this page watched: {number, result, seconds}
     this.watchers = 0; this.subscription = null; this.timer = null;
+    app.controls?.contextual?.addEventListener('change', () => this.observeAction());
     app.blueprint.addEventListener('modules', () => this.discover());
     app.bus.addEventListener('state', () => { if (this.watchers) this.listen(); });
     this.discover();
@@ -63,7 +64,7 @@ export class Episodes extends EventTarget {
   discover() {
     const found = findEpisodes(this.app.blueprint.modules), same = found?.control.id === this.found?.control.id && this.runId === this.app.blueprint.runId;
     this.found = found;
-    if (!same) { this.busy = null; this.reading = null; this.status = null; this.error = null; this.began = null; this.log = []; this.runId = this.app.blueprint.runId; this.unlisten(); if (found && this.watchers) this.listen(); }
+    if (!same) { this.busy = null; this.reading = null; this.status = null; this.error = null; this.began = null; this.log = []; this.observed = null; this.runId = this.app.blueprint.runId; this.unlisten(); if (found && this.watchers) this.listen(); }
     this.emit();
   }
 
@@ -102,6 +103,38 @@ export class Episodes extends EventTarget {
     } finally { if (snapshot === this.reading) this.reading = null; }
   }
 
+  // Page-local observations only. A receipt can predate Record, and the same
+  // result stays visible for many frames. Saving an episode is independent.
+  observeAction() {
+    const model = this.app.controls?.contextual;
+    if (!this.recording || !this.observed || !model || model.runId !== this.runId
+        || model.stale || model.inspecting) return;
+    const r = model.receipt;
+    if (!r || r.id === this.previousAction) return;
+    const last = this.observed.at(-1);
+    if (r.id === last?.id) {
+      if (last.state === r.state) return;
+      last.state = r.state;
+      last.detail = r.detail;
+    } else {
+      const offer = model.context.offers.find(o => o.verb === r.action.verb && o.target === r.action.target);
+      this.observed.push({id: r.id, state: r.state, detail: r.detail, started: r.state === 'running',
+        verb: offer?.label || r.action.verb, target: offer?.object_name || r.action.target,
+        source: model.context.source, candidate: model.context.candidate_sha256});
+    }
+    this.emit();
+  }
+
+  get outcomes() {
+    return this.recording ? this.observed : this.log[0]?.outcomes;
+  }
+
+  review(entry) {
+    if (!entry || this.recording || this.log[0] !== entry || entry.result !== 'saved'
+        || this.app.blueprint.runId !== this.runId) return null;
+    return this.app.controls?.contextual?.choicesFor(entry.outcomes);
+  }
+
   // event: the status came with the change itself (its time is the change's), not from asking.
   take(status, event) {
     if (!status) return;
@@ -111,9 +144,16 @@ export class Episodes extends EventTarget {
       // An episode ended. How long it ran: by the control's clock when it gave both ends, else by this machine's.
       const seconds = !began ? null : event && began.ts != null ? Math.max(0, status.ts - began.ts) : Math.max(0, (now - began.at) / 1000);
       const number = before.saved + before.discarded + 1;
-      if (status.saved > before.saved) this.log.unshift({number, result: 'saved', seconds});
+      const single = status.saved + status.discarded === number;
+      const evidence = single && this.observed?.length ? {outcomes: this.observed} : {};
+      if (status.saved > before.saved) this.log.unshift({number, result: 'saved', seconds, ...evidence});
       if (status.discarded > before.discarded) this.log.unshift({number, result: 'discarded', seconds});
       this.log.length = Math.min(this.log.length, 200);
+    }
+    if (status.state !== 'recording') this.observed = null;
+    else if (!before || before.state !== 'recording' || status.saved > before.saved || status.discarded > before.discarded) {
+      this.observed = [];
+      this.previousAction = this.app.controls?.contextual?.context?.current?.id;
     }
     if (status.state !== 'recording') this.began = null;
     // A start while one records saves that one and begins the next (the control's own rule).

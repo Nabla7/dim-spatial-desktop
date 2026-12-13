@@ -324,11 +324,16 @@ function drawBuilder(ui, box, model, draft) {
   }
 }
 
-export function openActions(app) {
-  if (app.dock.has(PANEL)) { app.dock.close(PANEL); return; }
+export function openActions(app, choices = null) {
+  if (app.dock.has(PANEL)) {
+    if (!choices) app.dock.close(PANEL);
+    else app.toast('Close the current routine editor before importing choices.', 'warn');
+    return;
+  }
   const model = app.controls.contextual;
   let tab = 'now', draft = {name: '', steps: []}, review = null, owner = model.provider;
   const edit = routine => { review = null; draft = {name: routine.name, steps: routine.steps.map(step)}; tab = 'build'; };
+  if (choices) edit({name: '', steps: choices});
   const retarget = (routine, revision) => {
     const plan = bindingPreview(model.context.offers, routine.steps);
     if (plan) review = {routine, revision, owner: model.provider, selected: plan.chain.map(step)};

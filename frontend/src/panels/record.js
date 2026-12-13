@@ -7,6 +7,7 @@ import {SIZE} from '../ui/holo.js';
 import {Rect} from '../ui/rect.js';
 import {hz, words} from '../util.js';
 import {openLauncher} from './launcher.js';
+import {openActions} from './context-actions.js';
 
 const DECK = 'record:deck', PANEL = 'record', DECK_HEIGHT = 0.07;
 let dismissed = null;   // the run whose deck the user put away
@@ -82,6 +83,43 @@ export function watchRecord(app) {
 }
 
 // -- the panel --------------------------------------------------------------------------------------------
+// The recorder owns the files. Desktop shows just the outcome changes
+// this page saw while recording, without creating any training labels.
+function drawOutcomes(app, ui, box) {
+  const episodes = app.episodes, outcomes = episodes.outcomes;
+  if (!outcomes?.length) return 0;
+  let y = box.y;
+  const entry = episodes.log[0], last = outcomes.at(-1), active = episodes.recording;
+  const next = h => { const r = new Rect(box.x, y, box.w, h); y += h; return r; };
+  const n = outcomes.filter(r => r.state === 'succeeded').length;
+  ui.heading(next(32), active ? 'Watching this take' : 'Episode #' + entry.number, n + ' of ' + outcomes.length + ' succeeded');
+  const same = outcomes.every(r => r.source === last.source && r.candidate === last.candidate);
+  const source = last.source === 'simulator_truth' ? 'Sim truth' : words(last.source || 'unknown');
+  const version = last.candidate ? ' · ' + last.candidate.slice(0, 10) : '';
+  ui.text('Seen in Desktop   /   ' + (same ? source + version : 'Sources changed'), box.x, next(34).cy,
+    {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: box.w});
+  if (!active && episodes.review(entry)) {
+    const target = next(64);
+    ui.button(target, 'Review as a routine', () => {
+      const choices = episodes.review(entry);
+      if (choices) openActions(app, choices);
+      else app.toast('These choices are no longer current.', 'warn');
+    }, {id: 'episode:review', icon: 'plus', size: SIZE.sm, align: 'left', sub: 'Copy choices to Build for editing'});
+    y += 6;
+  }
+  for (const [i, item] of outcomes.entries()) {
+    const row = next(42), good = item.state === 'succeeded', running = item.state === 'running';
+    const label = running ? (active ? 'running' : 'unfinished') : item.state;
+    ui.text(String(i + 1).padStart(2, '0'), row.x, row.cy, {size: SIZE.xs, family: 'mono', color: ui.tone('muted')});
+    ui.text(words(item.verb) + ' · ' + words(item.target), row.x + 40, row.cy, {size: SIZE.sm, max: row.w - 184});
+    ui.text(label, row.r - 3, row.cy, {size: SIZE.xs, align: 'right', color: ui.tone(good ? 'ok' : running && active ? 'info' : 'warn')});
+    if (!running && !good && item.detail) y += ui.wrap(item.detail, new Rect(row.x + 40, y, row.w - 40, 0),
+      {size: SIZE.xs, color: ui.tone('warn'), lineHeight: 1.4, maxLines: 3}) + 8;
+    ui.hair(box.x, y, box.r, y);
+  }
+  return y - box.y + 16;
+}
+
 export function openRecord(app) {
   if (app.dock.has(PANEL)) { app.dock.close(PANEL); return; }
   const episodes = app.episodes, blueprint = app.blueprint;
@@ -125,6 +163,7 @@ export function openRecord(app) {
     const recorders = episodes.inputs();
     ui.scroll(content, 'episodes', inner => {
       let y = inner.y;
+      y += drawOutcomes(app, ui, inner);
       const streams = recorders.reduce((count, {inputs}) => count + inputs.length, 0);
       ui.heading(new Rect(inner.x, y + 4, inner.w, 26), 'Recorder inputs', streams ? `${streams} stream${streams === 1 ? '' : 's'}` : ''); y += 38;
       if (!recorders.length) y += ui.wrap('No module of this blueprint reads the episode control\'s events, so they mark nothing that is recorded here.', new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('warn'), lineHeight: 1.45, maxLines: 3}) + 10;
@@ -165,6 +204,9 @@ export function openRecord(app) {
     },
   });
   episodes.addEventListener('change', () => panel.invalidate(), {signal: panel.signal});
+  app.controls?.contextual?.addEventListener('change', () => {
+    if (episodes.outcomes?.length && !episodes.recording) panel.invalidate();
+  }, {signal: panel.signal});
   for (const type of ['change', 'catalog', 'rates']) blueprint.addEventListener(type, () => panel.invalidate(), {signal: panel.signal});
   const timer = setInterval(() => { if (episodes.recording) panel.invalidate(); }, 100);
   episodes.watch(true);

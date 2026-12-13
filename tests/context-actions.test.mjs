@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples, sampleGrid, sceneChoices} from '../frontend/src/data/context-actions.js';
+import {Episodes} from '../frontend/src/data/episodes.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -531,4 +532,106 @@ test('send the blueprint run ID outside the action arguments', async t => {
   });
   await gateway.callRpc('owner','run_action',{verb:'pick'},{runId:'blueprint'});
   assert.deepEqual(message, {kwargs:{verb:'pick'},run_id:'blueprint'});
+});
+
+
+// Attach the actual episode observer to the same controls that handle X.
+function recording(t, reply) {
+  const view = setup(t, reply);
+  const episodes = new Episodes({...view.app, controls: view.controls});
+  view.post(menu);
+  const signal = (state, saved = 0, discarded = 0) => episodes.take({state, saved, discarded,
+    event: state === 'recording' ? 'start' : 'save', ts: 100 + saved + discarded}, true);
+  signal('idle');
+  view.controls.arm(true);
+  return {...view, episodes, signal};
+}
+
+function linked(id, step, state = 'succeeded', outcome = state) {
+  const packet = resultFor(id, step, state);
+  packet.run.action_id = 'action-' + id;
+  packet.context.source = 'camera';
+  packet.context.current = {id: packet.run.action_id, action: step, state: outcome, detail: 'evidence ' + outcome};
+  return packet;
+}
+
+test('Record can open the same two choices for review after both successes, without replay or automatic saving', async t => {
+  let n = 0;
+  const {post, episodes, x, signal, calls, controls} = recording(t, () => ({ok:true, result:String(++n)}));
+  signal('recording');
+  for (const [id, step] of [['1', pick], ['2', unload]]) {
+    x(); await tick();
+    post(linked(id, step, 'running'));
+    post(linked(id, step));
+    post(linked(id, step));
+  }
+  signal('idle', 1);
+  const saved = episodes.log[0];
+  assert.deepEqual(episodes.outcomes.map(r => [r.id, r.state]), [['action-1', 'succeeded'], ['action-2', 'succeeded']]);
+  assert.deepEqual(episodes.review(saved), [{verb:'grasp', target:'crate'}, {verb:'release', target:'shelf'}]);
+  assert.deepEqual(calls.map(c => c.method), ['run_action','run_action']);
+  controls.setInput('keys', 1, 0, 0);
+  assert.equal(episodes.review(saved), null);
+  controls.setInput('keys', 0, 0, 0);
+});
+
+test('a later lost hold corrects the observed pickup, even if the run already reported success', async t => {
+  const {post, model, episodes, signal, x} = recording(t);
+  signal('recording');
+  x(); await tick();
+  post(linked('ticket', pick, 'running'));
+  post(linked('ticket', pick));
+  assert.equal(model.recent.length, 1);
+  post(linked('ticket', pick, 'succeeded', 'failed'));
+  signal('idle', 1);
+  assert.equal(episodes.log[0].result, 'saved');
+  assert.deepEqual(model.recent, []);
+  assert.equal(episodes.outcomes.length, 1);
+  assert.equal(episodes.outcomes[0].state, 'failed');
+  assert.equal(episodes.review(episodes.log[0]), null);
+});
+
+test('a prior pickup and an adjacent run are not evidence of this new step', async t => {
+  const {post, model, episodes, signal, x} = recording(t);
+  post(linked('prior', pick));
+  signal('recording');
+  post(linked('prior', pick));
+  x(); await tick();
+  const wrong = linked('ticket', unload);
+  wrong.context.current.id = 'action-prior';
+  post(wrong);
+  signal('idle', 1);
+  assert.deepEqual(model.recent, []);
+  assert.equal(episodes.outcomes, undefined);
+});
+
+test('the first observation of a terminal action cannot teach and a discard forgets the next take', async t => {
+  const {post, episodes, signal, x} = recording(t);
+  signal('recording');
+  x(); await tick();
+  post(linked('ticket', pick));
+  signal('idle', 1);
+  assert.equal(episodes.outcomes[0].started, false);
+  assert.equal(episodes.review(episodes.log[0]), null);
+  signal('recording', 1);
+  post(linked('external', unload, 'running'));
+  assert.equal(episodes.outcomes.length, 1);
+  signal('idle', 1, 1);
+  assert.equal(episodes.outcomes, undefined);
+  assert.equal(episodes.review(episodes.log[1]), null);
+});
+
+test('a new take separates two clicks, and status duplicates cannot erase the new observation', async t => {
+  let n = 0;
+  const {post, episodes, signal, x} = recording(t, () => ({ok:true, result:String(++n)}));
+  signal('recording');
+  x(); await tick(); post(linked('1', pick, 'running')); post(linked('1', pick));
+  signal('recording', 1);
+  post(linked('1', pick));
+  x(); await tick(); post(linked('2', unload, 'running'));
+  signal('recording', 1);
+  post(linked('2', unload));
+  signal('idle', 2);
+  assert.deepEqual(episodes.log.map(entry => entry.outcomes.map(a => a.id)), [['action-2'], ['action-1']]);
+  assert.deepEqual(episodes.review(episodes.log[0]), [{verb:'release', target:'shelf'}]);
 });

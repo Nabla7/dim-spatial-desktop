@@ -171,7 +171,7 @@ export class ContextActions extends EventTarget {
     this.providers = []; this.provider = null; this.subscription = null;
     this.menu = null; this.received = -Infinity; this.selected = null;
     this.problem = null; this.error = null; this.pending = null; this.owned = null;
-    this.recent = [];
+    this.recent = []; this.receipts = [];
     controls.addEventListener('drive', () => {
       if (!controls.moving) return;
       this.breakSequence();
@@ -192,6 +192,34 @@ export class ContextActions extends EventTarget {
   get running() { return this.run?.state === 'running'; }
   get inspecting() { return this.app.replay?.active || this.app.scenes?.active; }
   get stale() { return !this.menu || !!this.problem || performance.now() - this.received > 1200; }
+  // A stale result can remain on the menu at the start of the next run.
+  // Match the exact controller receipt and the declared step, even for
+  // consecutive actions with identical verbs and targets.
+  get receipt() {
+    const {run, context} = this, result = context?.current;
+    if (!result?.id || !run || run.action_id !== result.id || run.total !== run.steps.length
+        || !Number.isInteger(run.step) || !sameStep(run.steps[run.step - 1], result.action)
+        || !['running', 'succeeded', 'failed', 'cancelled'].includes(result.state)) return null;
+    return result;
+  }
+
+  get driving() {
+    const c = this.controls;
+    return c.moving || c.aiming || Object.values(c.inputs).some(axes => axes.some(Boolean));
+  }
+
+  // Offer only the exact, uninterrupted sequence of local choices. Repeated
+  // actions and another operator's identical choices have different IDs.
+  choicesFor(outcomes) {
+    if (!outcomes?.length || this.driving || this.stale || this.running || this.pending || this.inspecting
+        || this.controls.xr.ownsInputs || outcomes.length > this.recent.length) return null;
+    const ids = this.receipts.slice(-outcomes.length);
+    if (!outcomes.every((r, i) => r.started && r.id === ids[i] && r.state === 'succeeded'
+        && r.source === this.context.source && r.candidate === this.context.candidate_sha256)) return null;
+    const steps = this.recent.slice(-outcomes.length);
+    return preview(this.context.offers, steps).reason ? null : steps;
+  }
+
   get options() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
   get choices() { return groupOffers(this.options, this.selected); }
   get samples() { return regionSamples(this.options, this.choice); }
@@ -312,7 +340,7 @@ export class ContextActions extends EventTarget {
     if (current.reason) return current.reason;
     if (!c.armed) return 'Arm in Control';
     if (c.xr.ownsInputs || c.xr.sceneInputLocked) return 'Release headset control';
-    if (c.moving || c.aiming || Object.values(c.inputs).some(axes => axes.some(Boolean))) return 'Stop driving first';
+    if (this.driving) return 'Stop driving first';
     return null;
   }
 
@@ -335,16 +363,21 @@ export class ContextActions extends EventTarget {
   // A local draft contains only operator choices. Motion, timing, revisions
   // and RPC responses are never replayed. Each action needs its own receipt.
   breakSequence() {
-    this.recent = [];
+    this.recent = []; this.receipts = [];
     if (this.pending) this.pending.choice = null;
     if (this.owned) this.owned.choice = null;
   }
 
   finishStep() {
     const {run, owned} = this;
+    // A held object can slip after the pickup run has finished.
+    const receipt = this.receipt;
+    if (receipt && receipt.id === this.receipts.at(-1) && receipt.state !== 'succeeded')
+      this.breakSequence();
     if (!owned || run?.id !== owned.id || this.running) return;
     this.owned = null;
-    if (run.state !== 'succeeded' || run.steps.length !== 1 || !sameStep(run.steps[0], owned.choice)) {
+    if (run.state !== 'succeeded' || run.steps.length !== 1 || !sameStep(run.steps[0], owned.choice)
+        || (run.action_id != null && receipt?.state !== 'succeeded')) {
       this.breakSequence();
       return;
     }
@@ -352,7 +385,10 @@ export class ContextActions extends EventTarget {
     // succeeds. Only advertise a sequence the provider can still compile.
     const chain = [...this.recent, owned.choice].slice(-16);
     if (!this.context.offers.some(o => sameStep(o, owned.choice))) this.breakSequence();
-    else this.recent = preview(this.context.offers, chain).reason ? [owned.choice] : chain;
+    else {
+      this.recent = preview(this.context.offers, chain).reason ? [owned.choice] : chain;
+      this.receipts = [...this.receipts, receipt?.id].slice(-this.recent.length);
+    }
   }
 
   // No replay or retry on reconnect. A disarm before acknowledgement cancels
