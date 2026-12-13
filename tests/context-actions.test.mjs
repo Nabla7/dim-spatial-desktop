@@ -438,3 +438,14 @@ test('repeated single clicks retain only the last 16 confirmed actions', async t
   assert.equal(model.recent.length, 16);
   assert.equal(model.recent[0].verb, 'release');
 });
+
+
+test('a one-off recovery missing from the new menu leaves no unusable draft', async t => {
+  const {post, controls, model, x} = setup(t);
+  const recover = action('reset', 'shelf', 'fault', 'empty');
+  post({...menu, context:{revision:'reset',state:'fault',offers:[recover]}});
+  controls.arm(true); x(); await tick();
+  post(resultFor('ticket', recover));
+  assert.deepEqual(model.recent, []);
+  assert.equal(model.owned, null);
+});

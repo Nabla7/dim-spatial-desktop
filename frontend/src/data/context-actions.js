@@ -324,8 +324,11 @@ export class ContextActions extends EventTarget {
       this.breakSequence();
       return;
     }
+    // A one-off action such as recovery can disappear as soon as it
+    // succeeds. Only advertise a sequence the provider can still compile.
     const chain = [...this.recent, owned.choice].slice(-16);
-    this.recent = preview(this.context.offers, chain).reason ? [owned.choice] : chain;
+    if (!this.context.offers.some(o => sameStep(o, owned.choice))) this.breakSequence();
+    else this.recent = preview(this.context.offers, chain).reason ? [owned.choice] : chain;
   }
 
   // No replay or retry on reconnect. A disarm before acknowledgement cancels
