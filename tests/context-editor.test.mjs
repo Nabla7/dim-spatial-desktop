@@ -9,7 +9,7 @@ const offer = (verb, target, from, produces) => ({
 });
 const workpiece = (id, x) => ({
   target: id, name: id, position: [x, 0, 0], distance_m: 0.6,
-  collection: 'on_mat', destinations: {side: id + '_out', original: id + '_home'},
+  collections: ['on_mat'], destinations: {side: id + '_out', original: id + '_home'},
 });
 const pair = [workpiece('brass', 0), workpiece('steel', 0.2)];
 const context = {state: 'ready', revision: '1', objects: pair, offers: pair.flatMap(({target}) => [
@@ -30,7 +30,7 @@ test('the palette groups verbs, then asks for the specific object or surface', (
 });
 
 test('one loop body works for two observed objects and excludes unrelated props', () => {
-  const other = {...workpiece('other', 2), collection: null};
+  const other = {...workpiece('other', 2), collections: []};
   const scene = {...context, objects: [pair[0], other, pair[1]]};
   assert.deepEqual(collections(scene).get('on_mat'), pair);
   const partial = draftPlan(scene, {...loop, steps: loop.steps.slice(0,1)});
@@ -174,4 +174,18 @@ test('a repeated visit must connect on every object and fit the review limit', (
   assert.equal(repeatExample(scene, steps), null);
   other.requires.push('across');
   assert.equal(repeatExample(scene, [...steps, make('approach','brass'), ...steps, make('approach','brass'), ...steps]), null);
+});
+
+test('one object belongs to both a measured surface and a smaller sorting area', () => {
+  const part = {...pair[0], collections: ['on_mat', 'inside_guide']};
+  const scene = {...context, objects: [part, pair[1]]};
+  assert.deepEqual([...collections(scene)], [['on_mat', [part, pair[1]]], ['inside_guide', [part]]]);
+  assert.deepEqual(draftPlan(scene, loop).resolved, expanded);
+  assert.deepEqual(draftPlan(scene, {...loop, for_each:'inside_guide'}).resolved, expanded.slice(0, 2));
+  assert.equal(repeatExample(scene, expanded.slice(0, 2)).for_each, 'on_mat');
+
+  // Do not quietly omit a blocked member by narrowing the selection.
+  const unavailable = {...scene, objects: [part, {...pair[1], destinations: {}}]};
+  assert.equal(repeatExample(unavailable, expanded.slice(0, 2)), null);
+  assert.match(draftPlan(unavailable, loop).reason, /destination|available|item|target|action/i);
 });

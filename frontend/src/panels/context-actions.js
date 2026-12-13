@@ -357,10 +357,13 @@ function drawSaved(ui, box, model, edit, retarget, state) {
     const canReview = routine.for_each ? !!routine.resolved : !!bindingPreview(context.offers, routine.steps);
     ui.button(row.cutRight(125, 9), 'Review', () => retarget(routine, context.revision),
       {id: 'retarget:' + routine.id, enabled: canReview, size: SIZE.sm, icon: 'chevron'});
-    const summary = routine.steps.map(s => title(s.verb)).join(' → ');
+    const count = routine.steps.length;
+    const summary = routine.for_each
+      ? title(routine.for_each) + ' · ' + count + (count === 1 ? ' action each' : ' actions each')
+      : routine.steps.map(s => title(s.verb)).join(' → ');
     ui.button(row, routine.name, () => edit(routine), {
       id: 'edit:' + routine.id, size: SIZE.md, align: 'left', icon: 'grid',
-      sub: (routine.for_each ? 'For each · ' : '') + summary,
+      sub: summary,
     });
     if (reason) lineWrap(ui, box, reason);
     else if (chain.length) lineWrap(ui, box, routine.for_each ? chain.filter((_, i) => i % routine.steps.length === 0)
@@ -383,8 +386,15 @@ function drawLoopReview(ui, box, model, review, close, edit) {
   }
   const {chain, reason} = preview(model.context.offers, routine.resolved);
   const blocked = reason || model.reason(chain[0], revision);
-  ui.heading(box.cutTop(39, 8), 'For each item', chain.length + ' actions');
+  const perItem = routine.steps.length;
+  const items = routine.resolved.length / perItem;
+  ui.heading(box.cutTop(39, 8), title(routine.for_each),
+    items + (items === 1 ? ' item' : ' items') + ' · ' + routine.resolved.length + (routine.resolved.length === 1 ? ' action' : ' actions'));
   for (const [i, offer] of chain.entries()) {
+    if (i && i % perItem === 0) {
+      const gap = box.cutTop(16);
+      ui.hair(gap.x, gap.cy, gap.r, gap.cy);
+    }
     const row = box.cutTop(48, 3);
     detail(ui, row.cutLeft(52), String(i + 1).padStart(2, '0'), 'primary', SIZE.md);
     detail(ui, row, title(offer.verb) + '   ·   ' + offer.object_name, 'fg', SIZE.sm);

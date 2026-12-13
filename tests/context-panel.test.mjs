@@ -424,7 +424,7 @@ test('Map opens on the surroundings and remembers a different zoom from the task
 function routinePanel(t) {
   const life = new AbortController(), buttons = new Map(), handles = new Map(), calls = [], labels = [];
   t.after(() => life.abort());
-  const objects = ['cup','glass'].map(target => ({target, name:target, collection:'table_objects', distance_m:0.6,
+  const objects = ['cup','glass'].map(target => ({target, name:target, collections:['table_objects', 'centre_strip'], distance_m:0.6,
     destinations:{tray:target + '_tray', original:target + '_home'}}));
   const offer = (verb,target,from,to) => ({verb,target,label:verb,object_name:target,requires:[from],produces:to,
     position:[0,0,1],method:'Supported by gripper'});
@@ -443,7 +443,7 @@ function routinePanel(t) {
     panel: opts=>({...opts,signal:life.signal,invalidate(){}}),toast(){},
   };
   const ui = {
-    tone:k=>k, text:t=>labels.push(t), heading(){}, chips:(_b,_opts,_tab,cb)=>{chips=cb;},
+    tone:k=>k, text:t=>labels.push(t), heading:(_box,text,sub)=>labels.push(text,sub), chips:(_b,_opts,_tab,cb)=>{chips=cb;},
     ctx:{fillRect(){},fill(){},stroke(){}},isHot:()=>false,hair(){},chamfer(){},icon(){},measure:s=>s.length*10,
     region:(rect,opts)=>handles.set(opts.id,{rect,...opts}), shift:34, wrap:s=>{labels.push(s);return 28;},
     field:(_b,_v,opts)=>{input=opts.onInput;}, scroll:(box,_id,body)=>body(box),
@@ -461,6 +461,8 @@ function routinePanel(t) {
 
 test('scene arguments only edit the expected slot, including future destinations', t => {
   const {draw,buttons,model,calls,tap,labels} = routinePanel(t);
+  assert.ok(buttons.has('for-each:table_objects'));
+  assert.ok(buttons.has('for-each:centre_strip'));
   tap('skill:pick');
   const pin = model.editor.targets[1];
   model.editor.select(pin,'previous'); draw();
@@ -507,7 +509,10 @@ test('review freezes membership, separates unrelated routines and starts only th
   tab('saved');
   assert.ok(!buttons.has('edit:old'));
   tap('other-routines'); assert.ok(buttons.has('edit:old'));
+  assert.equal(buttons.get('edit:abc').sub,'Table objects · 2 actions each');
   tap('retarget:abc'); assert.ok(buttons.has('run-bound:abc:a'));
+  assert.ok(labels.includes('Table objects'));
+  assert.ok(labels.includes('2 items · 4 actions'));
   model.menu.routines=[{...saved,resolved:resolved.slice(2)}]; draw();
   assert.ok(!buttons.has('run-bound:abc:a'));
   assert.ok(labels.some(t=>t.includes('selection changed')));

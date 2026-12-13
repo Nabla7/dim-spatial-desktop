@@ -120,11 +120,19 @@ export function readMenu(data) {
   const objects = c?.objects ?? [];
   if (!Array.isArray(objects) || !objects.every(o => o?.target && typeof o.target === 'string'
       && typeof o.name === 'string' && coords(o.position, 3) && Number.isFinite(o.distance_m) && o.distance_m >= 0
-      && (o.collection == null || typeof o.collection === 'string')
+      && (o.collection == null || (typeof o.collection === 'string' && !o.collections))
+      && (o.collections == null || (Array.isArray(o.collections)
+        && o.collections.every(group => typeof group === 'string' && group.length)
+        && new Set(o.collections).size === o.collections.length))
       && (o.hint == null || typeof o.hint === 'string')
       && (o.destinations == null || (typeof o.destinations === 'object' && !Array.isArray(o.destinations)
         && Object.values(o.destinations).every(v => typeof v === 'string'))))
       || new Set(objects.map(o => o.target)).size !== objects.length) throw Error('Invalid observed objects');
+  // Earlier version 2 recordings could name only one measured group per object.
+  for (const object of objects) {
+    if (object.collection) object.collections = [object.collection];
+    delete object.collection;
+  }
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
       || (c.drive_reason != null && typeof c.drive_reason !== 'string')
       || !c.offers.every(o => validStep(o) && validGeometry(o) && Array.isArray(o.requires) && o.requires.length

@@ -10,9 +10,10 @@ const key = o => o.verb + ':' + o.target;
 export function collections(context) {
   const groups = new Map();
   for (const object of context.objects || []) {
-    if (!object.collection) continue;
-    if (!groups.has(object.collection)) groups.set(object.collection, []);
-    groups.get(object.collection).push(object);
+    for (const name of object.collections || []) {
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(object);
+    }
   }
   return groups;
 }
@@ -31,7 +32,7 @@ function bind(choices, object) {
 // argument exactly one meaning relative to the same observed object.
 export function repeatExample(context, steps) {
   if (!steps.length) return null;
-  const object = context.objects?.find(o => o.collection && o.target === steps[0].target);
+  const object = context.objects?.find(o => o.collections?.length && o.target === steps[0].target);
   if (!object) return null;
   const bindings = Object.entries(roles(object)), body = [];
   for (const action of steps) {
@@ -39,7 +40,9 @@ export function repeatExample(context, steps) {
     if (matches.length !== 1) return null;
     body.push({verb: action.verb, target: matches[0][0]});
   }
-  const draft = {for_each: object.collection, steps: body};
+  // Offer the provider's first group. A smaller subset is an explicit
+  // choice in Build, never a fallback for an unavailable member.
+  const draft = {for_each: object.collections[0], steps: body};
   const plan = draftPlan(context, draft);
   if (plan.items.length < 2) return null;
   if (!plan.reason) return {...draft, items: plan.items};

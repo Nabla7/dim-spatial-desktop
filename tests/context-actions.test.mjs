@@ -884,3 +884,14 @@ test('a running step keeps its reviewed name when the offer retires, without res
   post({...result,run:{...result.run,id:'replacement'}});
   assert.equal(model.stepNames[0],undefined);
 });
+
+test('observed collections are ordered and unambiguous through a menu update', () => {
+  const item = {target:'cup', name:'Cup', position:[0,0,0], distance_m:0.6};
+  const read = fields => readMenu(JSON.stringify({...menu, context:{...menu.context, objects:[{...item,...fields}]}}))
+    .context.objects[0].collections;
+  assert.deepEqual(read({collections:['table','guide']}), ['table','guide']);
+  assert.deepEqual(read({collection:'tray'}), ['tray']);
+  for (const collections of ['tray', [1], ['tray','tray'], ['']])
+    assert.throws(() => read({collections}), /observed objects/);
+  assert.throws(() => read({collection:'tray', collections:['table']}), /observed objects/);
+});
