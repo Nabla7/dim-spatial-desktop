@@ -530,18 +530,39 @@ export class Controls extends EventTarget {
 
   // -- status ---------------------------------------------------------------------------------------
   // What the modules say about themselves (their status() RPCs), read while someone is looking.
-  watchStatus(on) {
+  watchStatus(on, expanded = () => true) {
     if (!on) { clearInterval(this.statusTimer); this.statusTimer = null; return; }
     if (this.statusTimer) return;
+    // Keep at most one pass in progress. Otherwise a blocked status call
+    // can fill the browser's connection pool while an operator is using it.
+    let reading = false;
     const read = async () => {
-      await this.tasks.refresh();
-      await this.motionSpeeds.refresh();
-      for (const entry of this.statuses.slice(0, 4)) {
-        try { const answer = await gateway.callRpc(entry.module.id, entry.rpc.name, {}); entry.value = answer.ok ? answer.result : null; entry.error = answer.ok ? null : answer.error; }
-        catch (error) { entry.error = error.message; }
-      }
-      this.dispatchEvent(new Event('status'));
+      if (reading) return;
+      const runId = this.app.blueprint.runId;
+      const current = () => this.statusTimer === timer && this.app.blueprint.runId === runId;
+      reading = true;
+      try {
+        await this.tasks.refresh();
+        if (!current()) return;
+        await this.motionSpeeds.refresh();
+        // Compact Control needs the task state and speed settings, but
+        // does not show the per-module status rows.
+        for (const entry of this.statuses.slice(0, 4)) {
+          if (!current() || !expanded()) break;
+          try {
+            const answer = await gateway.callRpc(entry.module.id, entry.rpc.name, {}, {runId, timeout: 3000});
+            if (!current()) return;
+            entry.value = answer.ok ? answer.result : null;
+            entry.error = answer.ok ? null : answer.error;
+          } catch (error) {
+            if (!current()) return;
+            entry.error = error.message; entry.value = null;
+          }
+        }
+        if (current()) this.dispatchEvent(new Event('status'));
+      } finally { reading = false; }
     };
-    this.statusTimer = setInterval(read, 1500); read();
+    const timer = this.statusTimer = setInterval(read, 1500);
+    read();
   }
 }

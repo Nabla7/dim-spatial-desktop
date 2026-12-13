@@ -635,3 +635,40 @@ test('a new take separates two clicks, and status duplicates cannot erase the ne
   assert.deepEqual(episodes.log.map(entry => entry.outcomes.map(a => a.id)), [['action-2'], ['action-1']]);
   assert.deepEqual(episodes.review(episodes.log[0]), [{verb:'release', target:'shelf'}]);
 });
+
+
+test('compact Control polls the tracker and speed settings without starting invisible module queries', async t => {
+  const {controls, calls} = setup(t);
+  let poll, detailed = false, tasks = 0, speeds = 0;
+  t.mock.method(globalThis, 'setInterval', fn => { poll = fn; return 42; });
+  t.mock.method(controls.tasks, 'refresh', async () => { tasks++; });
+  t.mock.method(controls.motionSpeeds, 'refresh', async () => { speeds++; });
+  controls.statuses = [{module: {id:'arm'}, rpc: {name:'status'}}];
+  controls.watchStatus(true, () => detailed);
+  await tick();
+  assert.equal(tasks, 1);
+  assert.equal(speeds, 1);
+  assert.equal(calls.length, 0);
+  detailed = true;
+  await poll();
+  assert.deepEqual(calls.map(q => q.method), ['status']);
+  controls.watchStatus(false);
+});
+
+test('one stalled module cannot queue another pass or populate a new run', async t => {
+  let reply, poll;
+  const {controls, calls, app} = setup(t, () => new Promise(resolve => { reply = resolve; }));
+  t.mock.method(globalThis, 'setInterval', fn => { poll = fn; return 43; });
+  controls.statuses = ['a', 'b'].map(id => ({module:{id},rpc:{name:'status'}}));
+  controls.watchStatus(true);
+  await tick();
+  assert.equal(calls.length, 1);
+  poll(); poll(); await tick();
+  assert.equal(calls.length, 1);
+  app.blueprint.runId = 'different';
+  reply({ok:true,result:'old'});
+  await tick();
+  assert.equal(controls.statuses[0].value, undefined);
+  assert.equal(calls.length, 1);
+  controls.watchStatus(false);
+});

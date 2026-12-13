@@ -434,6 +434,6 @@ export function openControl(app, {compact = false} = {}) {
   }
 
   let panel = build();
-  controls.watchStatus(true);
+  controls.watchStatus(true, () => !compact);
   return app.dock.open(panel, 'right');
 }
