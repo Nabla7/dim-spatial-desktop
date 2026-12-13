@@ -203,13 +203,14 @@ function drawResults(ui, box, model) {
     detail(ui, row, (i + 1) + '   ' + title(step.verb) + '   ·   ' + (offer?.object_name || title(step.target)), 'fg', SIZE.sm);
     if (attempted) lineWrap(ui, box, result?.detail || run.detail);
     const hold = context.possession;
-    if (hold && hold.pickup.id === result?.id) {
+    if (hold && result && (hold.observed_action_id ?? hold.pickup.id) === result.id) {
       const elapsed = Math.max(0, hold.observed_at - hold.acquired_at).toFixed(1);
       const readings = [['grip_n', 'grip', 1, 'N'], ['support_n', 'support', 1, 'N'],
-        ['clearance_m', 'clearance', 1000, 'mm'], ['tilt_deg', 'tilt', 1, '°']]
+        ['clearance_m', 'clearance', 1000, 'mm'], ['tilt_deg', 'tilt', 1, '°'],
+        ['commanded_finger_m', 'finger target', 1000, 'mm'], ['measured_finger_m', 'actual', 1000, 'mm']]
         .filter(([key]) => Number.isFinite(hold[key]))
         .map(([key, name, scale, unit]) => name + ' ' + (hold[key] * scale).toFixed(1) + ' ' + unit);
-      lineWrap(ui, box, 'Hold ' + words(hold.state) + ' · +' + elapsed + ' s · ' + readings.join(' · '),
+      lineWrap(ui, box, (hold.gripper ? words(hold.gripper) + ' hand' : 'Hold') + ' · ' + words(hold.state) + ' · +' + elapsed + ' s · ' + readings.join(' · '),
         ['lost', 'unconfirmed'].includes(hold.state) ? 'warn' : 'muted');
     }
   }

@@ -821,3 +821,17 @@ test('focused cylinder explains the pickup and follows its approach before an un
   assert.equal(model.choice.reason,'Palm blocked');
   assert.equal(calls.length,0);
 });
+
+test('a stopped placement shows only its own hold readings and preserves the earlier lift', t => {
+  const {post,model,notices} = setup(t);
+  const pickup = linked('lift',pick).context.current;
+  const place = linked('set-down',unload,'cancelled');
+  const hold = {pickup,acquired_at:21,observed_at:25,detail:'Tin tipped past 8°',state:'unconfirmed'};
+  const show = id => post({...place, context:{...place.context, possession:{...hold,observed_action_id:id}}});
+  show('a-different-placement');
+  assert.equal(model.possession,null);
+  show(place.context.current.id);
+  assert.equal(model.possession.pickup.state,'succeeded');
+  assert.equal(model.receipt.state,'cancelled');
+  assert.deepEqual(notices,['Tin tipped past 8°']);
+});

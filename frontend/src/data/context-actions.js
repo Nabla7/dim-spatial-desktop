@@ -251,8 +251,10 @@ export class ContextActions extends EventTarget {
   // long after the pickup run has finished. Bind the two by receipt identity.
   get possession() {
     const evidence = this.context?.possession, receipt = this.receipt;
-    return evidence && receipt && evidence.pickup.id === receipt.id &&
-      sameStep(evidence.pickup.action, receipt.action) ? evidence : null;
+    if (!evidence || !receipt) return null;
+    if (evidence.pickup.id === receipt.id)
+      return sameStep(evidence.pickup.action, receipt.action) ? evidence : null;
+    return evidence.observed_action_id === receipt.id ? evidence : null;
   }
 
   get holdInterrupted() {
