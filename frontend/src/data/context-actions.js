@@ -172,7 +172,16 @@ export class ContextActions extends EventTarget {
     this.menu = null; this.received = -Infinity; this.selected = null;
     this.problem = null; this.error = null; this.pending = null; this.owned = null;
     this.recent = [];
-    controls.addEventListener('drive', () => { if (controls.moving) this.breakSequence(); });
+    controls.addEventListener('drive', () => {
+      if (!controls.moving) return;
+      this.breakSequence();
+      // Driving leaves the previous stance. Let the provider show where
+      // to line up next, even if the same work area stays in view.
+      if (this.selected && !this.running && !this.pending) {
+        this.selected = null;
+        this.emit();
+      }
+    });
     this.app.bus.addEventListener?.('state', () => this.listen());
   }
 
@@ -316,7 +325,7 @@ export class ContextActions extends EventTarget {
       if (token.accepted) return null;
       if (token.runId === this.runId && token.module === this.provider?.module.id) {
         token.uncertain = !!token.requestId && (error.status === 0 || error.status >= 500 || error instanceof TypeError);
-        this.error = token.uncertain ? 'No reply. Checking the live action.' : error.message;
+        this.error = token.uncertain ? 'No reply. Checking the live action.' : error.message.replace(/^ValueError: /, '');
         this.app.toast(this.error, 'warn');
       }
       return null;

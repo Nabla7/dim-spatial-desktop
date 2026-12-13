@@ -96,8 +96,10 @@ export class ActionView {
       const height = Math.max(size.z, 0.6);
       if (![height, size.x, size.y].every(Number.isFinite)) return;
       const span = Math.max(height, size.x, size.y, 1);
-      const scale = 0.96 / span;
-      const z = target.center.z + 0.47 * height;
+      const scale = 0.88 / span;
+      // Leave space below the feet for the landing marker and dock. The
+      // vertical bounds include clearance above and below the link centres.
+      const z = target.center.z + 0.24 * height;
       this.room = {priorScale: target.scale, floor: target.center.z, table: table.visible,
         clip: stage.clipping, scale, span, z, follow: this.layers.follow, autoFollow: this.layers.autoFollow,
         center: target.center.clone(), yaw: target.yaw};

@@ -158,7 +158,14 @@ test('Room preserves the operator view, follows a robot and yields to XR and man
   assert.equal(layers.follow, 'base');
   assert.equal(stage.table.visible, false);
   assert.equal(stage.clipping, false);
-  assert.ok(target.scale > 0.3 && target.center.z > 0.12);
+  assert.ok(target.scale > 0.3);
+  // Room must leave the step-back mark above two decks, including Record.
+  const eye = new THREE.PerspectiveCamera(50, 1.66, 0.02, 200);
+  eye.position.set(0, 0.98, 1.42); eye.lookAt(0, 0.06, 0); eye.updateMatrixWorld();
+  const marker = new THREE.Vector3(0, (0.12 - target.center.z) * target.scale, 0.35 * target.scale);
+  const head = new THREE.Vector3(0, (1.62 - target.center.z) * target.scale, 0);
+  assert.ok(marker.project(eye).y > -0.46);
+  assert.ok(head.project(eye).y < 0.86);
   const camera = new THREE.PerspectiveCamera(54, 2, 0.02, 200);
   camera.position.z = 1.8;
   camera.add(new THREE.Group());

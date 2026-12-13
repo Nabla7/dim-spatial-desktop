@@ -255,6 +255,26 @@ test('only distinct offered positions get markers and a placement strip keeps it
   assert.throws(() => readMenu(JSON.stringify({...menu, context: {...menu.context, offers: [{...pick, position: [0,1]}]}})));
 });
 
+test('driving clears an old preview in the same scene without triggering the next choice', async t => {
+  const {post,controls,model,calls,x} = setup(t);
+  const approach = {...pick, verb:'line_up', target:'edge'};
+  post({...menu,context:{...menu.context,offers:[approach,pick]}});
+  controls.arm(true);
+  model.choose(pick, 'r1');
+  controls.dispatchEvent(new Event('drive'));
+  assert.equal(model.choice.target, 'crate');
+  controls.moving = true;
+  controls.dispatchEvent(new Event('drive'));
+  post({...menu,context:{...menu.context,offers:[approach,{...pick,reason:'Outside approach'}]}});
+  assert.equal(model.choice.target, 'edge');
+  assert.match(model.reason(), /driving/);
+  controls.moving = false;
+  await tick(); assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kwargs.target, 'edge');
+});
+
 test('a scene selection only previews, follows the menu revision and needs a fresh X gesture', async t => {
   const {post, controls, model, calls, x} = setup(t);
   const crate = {...pick, position: [1, 1, 0.75]};
