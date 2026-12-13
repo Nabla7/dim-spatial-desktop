@@ -587,10 +587,11 @@ test('a held object keeps the live trip and destination visible after the pickup
   const steps = [{verb:'pick',target:'cup'}, {verb:'navigate',target:'cup_tray'}, {verb:'place',target:'cup_tray'}];
   model.run = {name:'Unload',state:'running',step:2,total:3,steps,detail:'turn'};
   model.running = true;
-  model.receipt = {detail:'Turning toward the tray'};
+  model.receipt = {state:'running',detail:'Starting the crossing'};
+  model.context.detail = 'Turning toward the tray';
   model.possession = {state:'held',detail:'Cup held'};
   draw();
-  assert.ok(labels.includes('Turning toward the tray'));
+  assert.ok(labels.includes('Turning toward the tray') && !labels.includes('Starting the crossing'));
   assert.ok(labels.some(label => label.includes('Step 2 of 3') && label.includes('cup → Tray')));
   assert.ok(!labels.some(label => label.includes('cup_tray')));
   model.holdInterrupted = true;

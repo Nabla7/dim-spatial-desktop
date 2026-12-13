@@ -14,12 +14,15 @@ const detail = (ui, box, message, tone = 'muted', size = SIZE.xs) =>
 
 // The action can disappear from the live menu during execution. Preserve
 // human names for the object and its destination when showing that step.
-function describe(context, step) {
+function describe(model, index) {
+  const {context, run, stepNames} = model;
+  const step = run.steps[index];
   if (!step) return '';
   const offer = context.offers.find(o => sameStep(o, step));
   const objects = context.objects || [];
-  const name = offer?.object_name || objects.find(o => o.target === step.target)?.name;
-  if (name) return (offer?.label || title(step.verb)) + ' · ' + name;
+  const name = stepNames?.[index] || offer?.object_name
+    || objects.find(o => o.target === step.target)?.name;
+  if (name) return title(step.verb) + ' · ' + name;
   for (const object of objects) {
     for (const [role, target] of Object.entries(object.destinations || {})) {
       if (target === step.target) return title(step.verb) + ' · ' + object.name + ' → ' + title(role);
@@ -32,7 +35,11 @@ function describe(context, step) {
 // Prefer the active controller's step while it is making progress.
 function progress(model) {
   if (model.stale) return 'Waiting for an update';
-  return model.receipt?.detail || words(model.run.detail);
+  // A receipt snapshots the start of a phase. The live context keeps
+  // measuring the distance and grip throughout a long descent.
+  const receipt = model.receipt;
+  if (receipt?.state === 'running' && model.context.detail) return model.context.detail;
+  return receipt?.detail || words(model.run.detail);
 }
 
 function observe(app, panel) {
@@ -78,7 +85,7 @@ function openDeck(app) {
       if (running) {
         ui.button(content.cutRight(122, 12), 'Cancel', () => model.cancel(run.id),
           {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
-        const current = describe(context, run.steps[run.step - 1]) || run.name;
+        const current = describe(model, run.step - 1) || run.name;
         detail(ui, content.cutTop(36), (run.step || 1) + ' / ' + run.total + '    ' + current, 'primary', SIZE.md);
         detail(ui, content, progress(model), stale ? 'warn' : 'fg', SIZE.sm);
         return;
@@ -190,7 +197,7 @@ export function drawActionControls(app, ui, box) {
 }
 
 function drawProgress(ui, box, model, state) {
-  const {run, context, running} = model;
+  const {run, running} = model;
   if (!run) return;
   const lost = run.state === 'succeeded' && ['failed', 'cancelled'].includes(model.receipt?.state);
   const tone = running ? 'primary' : run.state === 'succeeded' && !lost && !model.holdInterrupted ? 'ok' : 'warn';
@@ -211,7 +218,7 @@ function drawProgress(ui, box, model, state) {
   });
   const action = run.steps[run.step - 1];
   if (action && run.state !== 'succeeded') {
-    const label = describe(context, action);
+    const label = describe(model, run.step - 1);
     detail(ui, box.cutTop(34, 5), 'Step ' + run.step + ' of ' + run.total + '   /   ' + label, tone, SIZE.sm);
   }
   const hold = !model.stale && model.possession;
@@ -229,14 +236,14 @@ function drawProgress(ui, box, model, state) {
 function drawResults(ui, box, model) {
   const {run, context} = model;
   ui.heading(box.cutTop(37, 8), 'Step results', run.results.length + ' / ' + run.total);
-  for (const [i, step] of run.steps.entries()) {
+  for (const i of run.steps.keys()) {
     const result = run.state === 'succeeded' && i === run.step - 1 && model.receipt
       ? model.receipt : run.results[i];
     const attempted = i < run.step, row = box.cutTop(38, 4);
     const status = result?.state === 'succeeded' ? 'Confirmed' : attempted ? 'Stopped' : 'Not run';
     const tone = result?.state === 'succeeded' ? 'ok' : attempted ? 'warn' : 'muted';
     detail(ui, row.cutRight(113, 6), status, tone);
-    detail(ui, row, (i + 1) + '   ' + describe(context, step), 'fg', SIZE.sm);
+    detail(ui, row, (i + 1) + '   ' + describe(model, i), 'fg', SIZE.sm);
     if (attempted) lineWrap(ui, box, result?.detail || run.detail);
     const hold = context.possession;
     if (hold && result && (hold.observed_action_id ?? hold.pickup.id) === result.id) {
@@ -259,11 +266,11 @@ function drawNearby(ui, box, model, state, addToFlow) {
   const {context, choice, focus, objects = [], run} = model;
   if (model.running) {
     ui.heading(box.cutTop(37, 10), 'In progress', run.step + ' / ' + run.total);
-    for (const [i, action] of run.steps.entries()) {
+    for (const i of run.steps.keys()) {
       const active = i === run.step - 1;
       const row = box.cutTop(49, 5);
       detail(ui, row.cutLeft(46, 8), String(i + 1).padStart(2, '0'), active ? 'primary' : 'muted');
-      detail(ui, row, describe(context, action),
+      detail(ui, row, describe(model, i),
         active ? 'primary' : i < run.step - 1 ? 'ok' : 'muted', SIZE.sm);
     }
     return;

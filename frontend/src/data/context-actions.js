@@ -350,6 +350,7 @@ export class ContextActions extends EventTarget {
   selectProvider(provider) {
     this.disarm('Action provider changed');
     this.interruption = null;
+    this.stepNames = null;
     this.breakSequence();
     this.subscription?.close(); this.subscription = null;
     this.provider = provider; this.menu = this.problem = this.error = this.selected = this.focusId = this.owned = this.pending = null;
@@ -369,6 +370,11 @@ export class ContextActions extends EventTarget {
           const menu = readMenu(msg.data);
           if (this.stale || this.inspecting || this.controls.xr.ownsInputs) this.breakSequence();
           if (menu.run?.id !== this.run?.id) {
+            // An object can leave the collection as soon as it is lifted.
+            // Remember only the names shown to the operator. Every action
+            // still has to resolve against the current provider's live menu.
+            const offers = [...(this.stale ? [] : this.context?.offers || []), ...menu.context.offers];
+            this.stepNames = menu.run?.steps.map(s => offers.find(o => sameStep(o, s))?.object_name);
             // The first observation can beat the RPC acknowledgement.
             if (this.pending && !this.pending.seen) this.pending.seen = menu.run?.id;
             else if (!this.owned || this.owned.id !== menu.run?.id) this.breakSequence();

@@ -871,3 +871,16 @@ test('direct pickup skips a redundant approach on the controls and keeps it avai
   assert.equal(model.choice.verb,'approach');
   assert.equal(calls.length,0);
 });
+
+test('a running step keeps its reviewed name when the offer retires, without restoring the command', t => {
+  const {post, model} = setup(t);
+  const target = {...unload,object_name:'Workshop shelf'};
+  post({...menu,context:{...menu.context,offers:[target]}});
+  const result = linked('trip',unload,'running');
+  result.context.offers=[];
+  post(result);
+  assert.deepEqual(model.stepNames,['Workshop shelf']);
+  assert.deepEqual(model.choices,[]);
+  post({...result,run:{...result.run,id:'replacement'}});
+  assert.equal(model.stepNames[0],undefined);
+});
