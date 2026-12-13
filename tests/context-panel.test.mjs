@@ -146,6 +146,65 @@ test('a scene hit previews the nearest offered point in a rotated frame, and dis
   assert.equal(calls.length, 1);
 });
 
+test('Room follows the path without rocking the world on each footfall', () => {
+  const follow = hz => {
+    const target = {center:new THREE.Vector3(0,0,0.44), yaw:-0.72};
+    const matrix = new THREE.Matrix4();
+    const layers = {framed:true, follow:'body', tf:{knows:name=>name==='body', lookup:()=>matrix}};
+    const view = Object.assign(Object.create(ActionView.prototype), {
+      active:true, room:{span:1.35}, app:{stage:{target}, xr:{}}, layers,
+      model:{available:true, context:{frame_id:'other'}}, pins:new Map(), anchor:{}, outline:{}
+    });
+    let wobble = 0, lag = 0;
+    for (let i = 0; i < 6*hz; i++) {
+      const t = i/hz, wobblePhase = Math.sin(2*Math.PI*t);
+      const x = t * 0.2, y = 0.05 * wobblePhase;
+      matrix.makeRotationZ(0.03*wobblePhase).setPosition(x,y,0.75);
+      // Layers writes the measured base each frame. Keep the model there.
+      target.center.set(x,y,0.44);
+      view.update(1/hz);
+      assert.equal(matrix.elements[12],x);
+      assert.equal(matrix.elements[13],y);
+      assert.equal(target.center.z,0.44);
+      if (t > 2) wobble = Math.max(wobble,Math.abs(target.center.y));
+      lag = Math.max(lag,Math.abs(target.center.x - x));
+      assert.ok(Math.abs(target.yaw+0.72)<1e-8);
+    }
+    const last = target.center.x;
+    assert.ok(lag < 0.065 && wobble < 0.012);
+    // A quick change in the path stays within the wide view.
+    matrix.setPosition(last,0.6,0.75);
+    view.update(1/hz);
+    assert.ok(Math.abs(target.center.y-0.6)<=0.122);
+    layers.follow = null;
+    target.center.set(3,4,0.2);
+    view.update(1/hz);
+    assert.deepEqual(target.center.toArray(),[3,4,0.2]);
+    assert.equal(view.room.track,null);
+    return last;
+  };
+  assert.ok(Math.abs(follow(30)-follow(90))<0.004);
+});
+
+test('Room pans continuously through the heading wrap and resets on a new frame', () => {
+  const target = {center:new THREE.Vector3(), yaw:-Math.PI-0.72};
+  const layers = {follow:'body'};
+  const view = Object.assign(Object.create(ActionView.prototype), {
+    room:{span:1.3}, layers, app:{stage:{target}}
+  });
+  const matrix = new THREE.Matrix4();
+  const start = target.yaw;
+  for (let i = 0; i < 180; i++) {
+    const old = target.yaw;
+    view.followRoom(matrix.makeRotationZ(Math.PI-0.01+Math.min(i/200,0.4)).elements,1/60);
+    assert.ok(old - target.yaw >= 0 && old - target.yaw < 0.008);
+  }
+  assert.ok(start - target.yaw > 0.34);
+  layers.follow = 'tool';
+  view.followRoom(matrix.setPosition(0.2,0.1,0.3).elements,1/60);
+  assert.deepEqual(target.center.toArray(),[0.2,0.1,0]);
+});
+
 test('Room preserves the operator view, follows a robot and yields to XR and manual changes', () => {
   const view = Object.create(ActionView.prototype);
   const target = {scale: 0.3, center: new THREE.Vector3(1, 2, 0.12), yaw: 0.2};

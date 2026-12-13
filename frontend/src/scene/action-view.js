@@ -404,12 +404,42 @@ export class ActionView {
     }
   }
 
+  // Stabilize only the wide desktop camera. Follow travel more closely
+  // than the alternating weight shifts across the direction of travel.
+  // Leave TF, rendered links, markers and command timing untouched.
+  followRoom(m, dt) {
+    const {room, layers} = this, {target} = this.app.stage;
+    const heading = Math.atan2(m[1], m[0]);
+    const x = m[12], y = m[13];
+    let track = room.track;
+    if (!track || track.frame !== layers.follow || Math.hypot(track.x - x, track.y - y) > room.span) {
+      track = room.track = {frame: layers.follow, x, y, heading};
+    }
+    const cos = Math.cos(heading), sin = Math.sin(heading);
+    const dx = track.x - x, dy = track.y - y;
+    const forward = (cos * dx + sin * dy) * Math.exp(-4 * dt);
+    const side = (cos * dy - sin * dx) * Math.exp(-dt);
+    // Keep a fast turn or strafe in frame, even on a small model.
+    const scale = room.span * 0.09 / Math.max(room.span * 0.09, Math.hypot(forward, side));
+    track.x = x + (cos * forward - sin * side) * scale;
+    track.y = y + (sin * forward + cos * side) * scale;
+    target.center.x = track.x;
+    target.center.y = track.y;
+
+    // Cross ±π on the short arc and roll off the pan speed continuously.
+    track.heading += delta(heading - track.heading) * (1 - Math.exp(-3 * dt));
+    const error = delta(-track.heading - 0.72 - target.yaw);
+    const pan = Math.max(0, Math.abs(error) - 0.04) * (1 - Math.exp(-3 * dt));
+    target.yaw += Math.sign(error) * Math.min(dt * 2.4, pan);
+  }
+
   update(dt) {
     const {model, layers, anchor} = this, {stage} = this.app;
     anchor.visible = this.outline.visible = false;
     if (this.spots) this.spots.visible = false;
     if (this.room && (!this.canWiden || !model.available || stage.clipping)) this.widen(false);
     this.frameDetail();
+    if (this.room && (this.closeup || !layers.follow || model.stale)) this.room.track = null;
     this.nearby = null;
     const clear = () => { if (this.pins.size) this.refreshPins(null, []); };
     if (!model.available || model.inspecting || model.stale) return clear();
@@ -432,8 +462,9 @@ export class ActionView {
           this.viewScale = {map, focus};
         }
       }
-      const m = tf.lookup(layers.follow)?.elements;
-      if (m) {
+      const m = tf.knows(layers.follow) && tf.lookup(layers.follow)?.elements;
+      if (m && this.room && !this.closeup) this.followRoom(m, dt);
+      else if (m) {
         const angle = this.closeup ? 1.15 : 0.72;
         const error = delta(-Math.atan2(m[1], m[0]) - angle - stage.target.yaw);
         if (Math.abs(error) > 0.09) stage.target.yaw += Math.sign(error) * Math.min(dt * 2.4, Math.abs(error) * dt * 3);
