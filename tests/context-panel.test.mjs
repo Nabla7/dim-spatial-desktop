@@ -562,3 +562,22 @@ test('hiding screens preserves other panels and an old camera selection cannot c
   show.toggle();
   assert.equal(cameraScreens(app),null);
 });
+
+test('a later bilateral loss stays visible alongside the confirmed pickup', t => {
+  const {draw, model, labels, tap, tab} = routinePanel(t);
+  const action = {verb:'pick', target:model.objects[0].target};
+  const pickup = {id:'step', action, state:'succeeded', detail:'Lift verified'};
+  model.run = {id:'lift', name:'Pick', state:'succeeded', total:1, step:1, steps:[action], results:[pickup]};
+  model.receipt = pickup;
+  model.holdInterrupted = true;
+  model.context.possession = model.possession = {pickup, gripper:'both', state:'unconfirmed', grip_n:0,
+    detail:'Grip interrupted', acquired_at:4, observed_at:5};
+  tab('saved');
+  assert.ok(labels.some(label => label.includes('GRIP UNCONFIRMED')));
+  model.possession.state = 'lost';
+  draw();
+  assert.ok(labels.some(label => label.includes('GRIP LOST')));
+  tap('results:lift');
+  assert.ok(labels.includes('Confirmed') && labels.includes('Lift verified'));
+  assert.ok(labels.some(label => label.includes('Both hands') && label.includes('weaker grip 0.0 N')));
+});

@@ -168,7 +168,11 @@ function drawProgress(ui, box, model, state) {
   else if (run.results?.length) ui.button(header.cutRight(131, 8), 'Results', () => {
     state.results = state.results === run.id ? null : run.id;
   }, {id: 'results:' + run.id, icon: state.results === run.id ? 'down' : 'chevron', size: SIZE.sm});
-  detail(ui, header, run.name + '   /   ' + words(lost ? model.receipt.state : run.state).toUpperCase(), tone, SIZE.sm);
+  // Results keeps the confirmed lift. The header reports a later loss of the load.
+  const interrupted = !model.stale && model.holdInterrupted && run.state === 'succeeded';
+  const status = interrupted ? (model.possession.state === 'lost' ? 'GRIP LOST' : 'GRIP UNCONFIRMED')
+    : words(lost ? model.receipt.state : run.state).toUpperCase();
+  detail(ui, header, run.name + '   /   ' + status, tone, SIZE.sm);
   box.cutTop(10, 7).cols(run.steps.length, 4).forEach((part, i) => {
     const done = i < run.step - 1 || (!lost && run.state === 'succeeded' && i < run.step);
     ui.ctx.fillStyle = ui.tone(done ? 'ok' : i === run.step - 1 ? tone : 'muted', i < run.step ? 1 : 0.22);
@@ -205,12 +209,14 @@ function drawResults(ui, box, model) {
     const hold = context.possession;
     if (hold && result && (hold.observed_action_id ?? hold.pickup.id) === result.id) {
       const elapsed = Math.max(0, hold.observed_at - hold.acquired_at).toFixed(1);
-      const readings = [['grip_n', 'grip', 1, 'N'], ['support_n', 'support', 1, 'N'],
+      const both = hold.gripper === 'both';
+      const hands = both ? 'Both hands' : hold.gripper ? words(hold.gripper) + ' hand' : 'Hold';
+      const readings = [['grip_n', both ? 'weaker grip' : 'grip', 1, 'N'], ['support_n', 'support', 1, 'N'],
         ['clearance_m', 'clearance', 1000, 'mm'], ['tilt_deg', 'tilt', 1, '°'],
         ['commanded_finger_m', 'finger target', 1000, 'mm'], ['measured_finger_m', 'actual', 1000, 'mm']]
         .filter(([key]) => Number.isFinite(hold[key]))
         .map(([key, name, scale, unit]) => name + ' ' + (hold[key] * scale).toFixed(1) + ' ' + unit);
-      lineWrap(ui, box, (hold.gripper ? words(hold.gripper) + ' hand' : 'Hold') + ' · ' + words(hold.state) + ' · +' + elapsed + ' s · ' + readings.join(' · '),
+      lineWrap(ui, box, hands + ' · ' + words(hold.state) + ' · +' + elapsed + ' s · ' + readings.join(' · '),
         ['lost', 'unconfirmed'].includes(hold.state) ? 'warn' : 'muted');
     }
   }
