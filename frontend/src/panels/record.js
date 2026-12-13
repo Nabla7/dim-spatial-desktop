@@ -38,10 +38,10 @@ function openDeck(app) {
     draw(ui, content) {
       const [label, tone] = stateOf(episodes), status = episodes.status, recording = episodes.recording;
       ui.button(content.cutRight(44, 12), '', () => { dismissed = runOf(app); app.dock.close(DECK); }, {id: 'deck:close', icon: 'close', tone: 'muted'});
-      // What is recorded, in one press: how many streams, and whether one of them has gone quiet.
-      const streams = episodes.inputs().reduce((count, {inputs}) => count + inputs.length, 0), silent = episodes.silent;
-      ui.button(content.cutRight(176, 14), silent ? `${silent} SILENT` : `${streams} STREAM${streams === 1 ? '' : 'S'}`, () => openRecord(app),
-        {id: 'deck:streams', size: SIZE.xs, tone: silent ? 'warn' : 'primary', on: app.dock.has(PANEL), sub: silent ? `of ${streams} recorded` : streams ? 'recorded' : 'no recorder'});
+      const {total, live, idle} = episodes.activity;
+      const sub = !total ? 'no recorder' : live + idle ? `${live} live · ${idle} idle` : 'no rates';
+      ui.button(content.cutRight(176, 14), `${total} INPUT${total === 1 ? '' : 'S'}`, () => openRecord(app),
+        {id: 'deck:streams', size: SIZE.xs, tone: 'primary', on: app.dock.has(PANEL), sub});
       drawButtons(ui, content.cutRight(500, 18), episodes);
       const state = content.cutLeft(recording ? 372 : 190, 18);
       ui.lamp(state.x + 12, state.cy, tone, recording);
@@ -121,12 +121,13 @@ export function openRecord(app) {
     ui.text(status ? status.task || 'no task named' : episodes.error || 'Asking the episode control where it stands…', head.x + 28, head.y + 48,
       {size: SIZE.xs, family: status ? 'sans' : 'mono', color: ui.tone(!status && episodes.error ? 'warn' : 'muted'), max: head.w - 30});
     drawButtons(ui, content.cutTop(60, 12), episodes);
-    const recorders = episodes.inputs(), rates = blueprint.ratesUp;
+    const recorders = episodes.inputs();
     ui.scroll(content, 'episodes', inner => {
       let y = inner.y;
       const streams = recorders.reduce((count, {inputs}) => count + inputs.length, 0);
-      ui.heading(new Rect(inner.x, y + 4, inner.w, 26), 'What an episode holds', streams ? `${streams} stream${streams === 1 ? '' : 's'}` : ''); y += 38;
+      ui.heading(new Rect(inner.x, y + 4, inner.w, 26), 'Recorder inputs', streams ? `${streams} stream${streams === 1 ? '' : 's'}` : ''); y += 38;
       if (!recorders.length) y += ui.wrap('No module of this blueprint reads the episode control\'s events, so they mark nothing that is recorded here.', new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('warn'), lineHeight: 1.45, maxLines: 3}) + 10;
+      if (streams) y += ui.wrap('Rates show recent traffic seen by Desktop. Idle means zero in the last sample. Check the saved episode to confirm what was written.', new Rect(inner.x, y, inner.w, 0), {size: SIZE.xs, color: ui.tone('muted'), lineHeight: 1.4, maxLines: 4}) + 10;
       for (const {module, inputs} of recorders) {
         ui.text(`${words(module.name)}${module.alias ? ` · ${module.alias}` : ''}`, inner.x, y + 10, {size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: inner.w}); y += 26;
         // What this launch told the recorder (the folder it writes, when the launch named one).
@@ -137,8 +138,8 @@ export function openRecord(app) {
           const row = new Rect(inner.x, y, inner.w, 46);
           ui.text(input.name, row.x + 4, row.y + 14, {size: SIZE.sm, weight: 500, max: row.w - 150});
           ui.text(`${input.type || 'a Python value'}${input.writers.length ? ` · from ${input.writers.map(words).join(', ')}` : ' · nothing writes it'}`, row.x + 4, row.y + 34, {size: SIZE.xs - 2, family: 'mono', color: ui.tone(input.writers.length ? 'muted' : 'warn'), max: row.w - 150});
-          // A stream with nothing arriving is a hole in every episode: say it where it is seen before START.
-          ui.text(!rates ? '—' : input.silent ? 'NOTHING ARRIVING' : hz(input.hz), row.r - 4, row.cy, {size: SIZE.xs, family: 'mono', align: 'right', color: ui.tone(!rates ? 'muted' : input.silent ? 'warn' : 'ok')});
+          const rate = input.hz == null ? 'NO RATE' : input.hz === 0 ? 'IDLE' : hz(input.hz);
+          ui.text(rate, row.r - 4, row.cy, {size: SIZE.xs, family: 'mono', align: 'right', color: ui.tone(input.hz > 0 ? 'ok' : 'muted')});
           y += 46; ui.hair(inner.x, y, inner.r, y);
         }
         y += 8;

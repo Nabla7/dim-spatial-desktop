@@ -222,9 +222,10 @@ episode status), not by its name.
 - **The deck** comes by itself when the running blueprint has an episode control: READY or RECORDING with
   the time, the task, how many are saved and discarded, and **START**, **SAVE**, **DISCARD**. Keys do the
   same while the deck is there: `R` starts an episode and saves it, `Backspace` discards it.
-- **RECORD** opens the panel: what an episode holds (each stream the recorder reads, who writes it and
-  how fast it is arriving now) and the episodes of this session with how long each ran. A stream with
-  nothing arriving is said there and on the deck before you start, because it is a hole in every episode.
+- **RECORD** lists each recorder input, its writers and the rate Desktop measured on the bus.
+  **IDLE** means the most recent sample contained zero messages. **NO RATE** means Desktop has
+  no current measurement. Check the saved episode for the data written to disk. The panel also
+  lists the episodes of this session with how long each ran.
 - **Before a run**, RECORD lists the blueprints that record. Its card in **Blueprint** asks what the
   episodes are of (the task) and where they go, and proposes a new folder under Desktop's recordings
   folder, named after the blueprint and the time.

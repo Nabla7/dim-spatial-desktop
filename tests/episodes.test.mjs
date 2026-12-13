@@ -105,3 +105,18 @@ test('what the blueprint gives itself is asked for as a choice, not a need', () 
 test('a folder name carries a time that sorts', () => {
   assert.equal(stamp(new Date(2026, 10, 13, 9, 5, 7)), '20261113-090507');
 });
+
+
+test('recorder separates idle bus samples from missing, old or ambiguous rates', () => {
+  const episodes = setup(), bp = episodes.app.blueprint;
+  const inputs = ['live', 'idle', 'absent', 'unknown', 'old', 'ambiguous'].map(key => ({key, name: key}));
+  episodes.found = {recorders: [{inputs}]};
+  const now = Date.now();
+  function sample(key, hz, rateAt = now, rateState = 'observed') { bp.topics.set(key, {hz, rateState, rateAt}); }
+  sample('live', 30); sample('idle', 0); sample('unknown', null);
+  sample('old', 30, now - 6500); sample('ambiguous', 0, now, 'ambiguous');
+  assert.deepEqual(episodes.inputs()[0].inputs.map(i => i.hz), [30, 0, null, null, null, null]);
+  assert.deepEqual(episodes.activity, {total: 6, live: 1, idle: 1});
+  bp.ratesUp = false;
+  assert.deepEqual(episodes.activity, {total: 6, live: 0, idle: 0});
+});

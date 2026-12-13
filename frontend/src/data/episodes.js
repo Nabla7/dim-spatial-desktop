@@ -134,15 +134,20 @@ export class Episodes extends EventTarget {
     this.busy = null; this.emit();
   }
 
-  // What each recorder reads, with how fast it is arriving now: [{module, inputs: [{name, topic, type, hz, writers, silent}]}].
+  // Desktop samples bus traffic. A missing sample says nothing about writes to disk.
   inputs() {
-    const blueprint = this.app.blueprint;
+    const blueprint = this.app.blueprint, now = Date.now();
     return (this.found?.recorders || []).map(({module, inputs}) => ({module, inputs: inputs.map(stream => {
       const topic = blueprint.topics.get(stream.key), writers = (topic?.writers || []).map(id => blueprint.module(id)?.name || id);
-      return {name: stream.name, topic: stream.topic, type: stream.type, hz: topic?.hz || 0, writers, silent: !(topic?.hz > 0)};
+      // Allow three intervals of the two-second rates poll.
+      const current = blueprint.ratesUp && topic?.rateState === 'observed' && now - topic.rateAt < 6000;
+      const hz = current && Number.isFinite(topic.hz) && topic.hz >= 0 ? topic.hz : null;
+      return {name: stream.name, topic: stream.topic, type: stream.type, hz, writers};
     })}));
   }
 
-  // How many recorded streams have nothing arriving. Rates are known only while Desktop counts them.
-  get silent() { return this.app.blueprint.ratesUp ? this.inputs().reduce((count, {inputs}) => count + inputs.filter(input => input.silent).length, 0) : 0; }
+  get activity() {
+    const inputs = this.inputs().flatMap(recorder => recorder.inputs);
+    return {total: inputs.length, live: inputs.filter(i => i.hz > 0).length, idle: inputs.filter(i => i.hz === 0).length};
+  }
 }
