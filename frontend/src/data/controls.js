@@ -333,19 +333,19 @@ export class Controls extends EventTarget {
   key(event, down) {
     if (!this.armed || this.app.text.active || event.metaKey || event.ctrlKey) return;
     const code = event.code;
-    if (down && !event.repeat && !event.altKey && !event.shiftKey && !event.isComposing
+    if (down && !event.repeat && !event.altKey && !event.isComposing
         && this.app.dock?.has('context:deck') && this.contextual.choice) {
-      if (code === 'KeyX' && !this.contextual.reason()) {
+      if (code === 'KeyX' && !event.shiftKey && !this.contextual.reason()) {
         event.preventDefault();
         void this.contextual.start(this.contextual.choice, this.contextual.context.revision);
         return;
       }
       if ((code === 'Comma' || code === 'Period') && this.contextual.samples.length > 1) {
         event.preventDefault();
-        this.contextual.nudge(code === 'Comma' ? -1 : 1);
+        this.contextual.nudge(code === 'Comma' ? -1 : 1, event.shiftKey);
         return;
       }
-      if (code === 'BracketLeft' || code === 'BracketRight') {
+      if (!event.shiftKey && (code === 'BracketLeft' || code === 'BracketRight')) {
         event.preventDefault();
         this.contextual.cycle(code === 'BracketLeft' ? -1 : 1);
         return;

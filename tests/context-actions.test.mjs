@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples, sceneChoices} from '../frontend/src/data/context-actions.js';
+import {actionProviders, bindingPreview, groupOffers, nearbyRoutines, preview, readMenu, regionSamples, sampleGrid, sceneChoices} from '../frontend/src/data/context-actions.js';
 import {Controls} from '../frontend/src/data/controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
@@ -270,4 +270,52 @@ test('a scene selection only previews, follows the menu revision and needs a fre
   assert.equal(calls.length, 0);
   x(); await tick();
   assert.deepEqual(calls.map(c => c.kwargs), [{verb:'grasp', target:'cup', revision:'r2'}]);
+});
+
+
+const patch = [0,-1,1].flatMap(d => spots.map((s, i) => ({...s,
+  target: d ? s.target + '-' + d : s.target, position:[1+d*0.05, i/10, 0.8]})));
+
+test('the first placement row retains its shortcuts while shift changes depth and X confirms', async t => {
+  const {post,controls,calls,model,x} = setup(t);
+  post(loaded(patch)); controls.arm(true);
+  assert.equal(model.choice.target, 'rack-4');
+  x({code:'Comma'}); x({code:'Comma',shiftKey:true});
+  assert.equal(model.choice.target, 'rack-3--1');
+  x({code:'Comma',shiftKey:true}); // stop at the edge
+  assert.equal(model.choice.target, 'rack-3--1');
+  x({code:'Period',shiftKey:true}); x({code:'Period',shiftKey:true});
+  assert.equal(model.choice.target, 'rack-3-1');
+  x({shiftKey:true});
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.deepEqual(calls.map(c=>c.kwargs), [{verb:'release',target:'rack-3-1',revision:'r1'}]);
+});
+
+test('patch layout is invariant to TF origin and yaw, with gaps instead of invented targets', () => {
+  const surface=patch.filter((_,i)=>i!==6);
+  for (const yaw of [0, Math.PI/2, 1.172, Math.PI]) {
+    const c=Math.cos(yaw), s=Math.sin(yaw);
+    const turned=surface.map(p=>{
+      const [x,y,z]=p.position;
+      return {...p,position:[2+x*c-y*s,-4+y*c+x*s,z]};
+    });
+    const grid=sampleGrid(turned);
+    assert.deepEqual(grid.map(row=>row.map(o=>o?.target ?? null)),[
+      ['rack-0--1',null,'rack-2--1','rack-3--1','rack-4--1'],
+      spots.map(o=>o.target), spots.map(o=>o.target+'-1')]);
+  }
+});
+
+test('a hole in a patch stops keyboard selection and a blocked depth never moves', async t => {
+  const {post,controls,calls,model,x} = setup(t);
+  post(loaded(patch.filter((_,i)=>i!==9).map((p,i)=>i===13?{...p,reason:'Obstruction'}:p)));
+  controls.arm(true);
+  x({code:'Comma',shiftKey:true});
+  assert.equal(model.choice.target, 'rack-4');
+  x({code:'Period',shiftKey:true});
+  assert.equal(model.choice.target, 'rack-4-1');
+  assert.match(model.reason(),/Obstruction/);
+  x(); await tick();
+  assert.equal(calls.length, 0);
 });

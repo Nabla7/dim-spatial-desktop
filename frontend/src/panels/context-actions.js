@@ -1,6 +1,6 @@
 // The deck gives the next available move. The panel is an editor and a
 // monitor for the very same choices, including the ones that are blocked.
-import {bindingPreview, groupOffers, nearbyRoutines, preview, regionSamples, sameStep} from '../data/context-actions.js';
+import {bindingPreview, groupOffers, nearbyRoutines, preview, regionSamples, sampleGrid, sameStep} from '../data/context-actions.js';
 import {SIZE} from '../ui/holo.js';
 import {words} from '../util.js';
 
@@ -23,18 +23,25 @@ function observe(app, panel) {
 
 // A target is a real choice from the provider. No interpolation between
 // samples: gaps and blocked positions must stay apparent while scrubbing.
-function drawSamples(ui, row, points, selected, id, choose, live = true) {
-  const count = points.length, index = points.findIndex(o => sameStep(o, selected));
-  if (count < 2 || index < 0) return;
-  const w = row.w / count;
-  for (const [i, p] of points.entries()) {
-    const active = i === index, blocked = live && p.reason;
-    const h = active ? row.h * 0.88 : row.h * 0.4;
-    ui.ctx.fillStyle = ui.tone(blocked ? 'warn' : 'primary', active ? 1 : blocked ? 0.18 : 0.44);
-    ui.ctx.fillRect(row.x + i * w + 1, row.cy - h / 2, Math.max(w - 3, 1), h);
+function drawSamples(ui, area, points, selected, id, choose, live = true) {
+  if (points.length < 2 || !points.some(o => sameStep(o, selected))) return;
+  const rows = sampleGrid(points), w = area.w / rows[0].length, h = area.h / rows.length;
+  for (const [j, row] of rows.entries()) {
+    for (const [i, p] of row.entries()) {
+      if (!p) continue;
+      const active = sameStep(p, selected), blocked = live && p.reason;
+      const height = active ? h * 0.88 : h * (rows.length === 1 ? 0.4 : 0.56);
+      ui.ctx.fillStyle = ui.tone(blocked ? 'warn' : 'primary', active ? 1 : blocked ? 0.24 : 0.44);
+      ui.ctx.fillRect(area.x + i * w + 1, area.y + h * (j + 0.5) - height / 2, Math.max(w - 3, 1), height);
+    }
   }
-  const set = x => choose(points[Math.max(0, Math.min(count - 1, Math.floor((x - row.x) / w)))]);
-  ui.region(row, {id, onDown: set, onDrag: set});
+  const cell = (x, count) => Math.max(0, Math.min(count - 1, Math.floor(x)));
+  const set = (x, y = area.cy) => {
+    const row = rows[cell((y - area.y) / h, rows.length)];
+    const p = row[cell((x - area.x) / w, row.length)];
+    if (p) choose(p);
+  };
+  ui.region(area, {id, onDown: set, onDrag: set});
 }
 
 function openDeck(app, control, dismiss) {
@@ -73,9 +80,10 @@ function openDeck(app, control, dismiss) {
       const top = content.cutTop(39);
       const points = running || stale ? [] : model.samples;
       if (points.length > 1 && points.includes(choice)) {
-        detail(ui, top.cutLeft(185, 8), ',  .    Adjust spot', 'fg');
+        const patch = sampleGrid(points).length > 1;
+        detail(ui, top.cutLeft(185, 8), patch ? 'Drag to preview' : ',  .    Adjust spot', 'fg');
         drawSamples(ui, top, points, choice, 'spot:' + revision, o => model.choose(o, revision));
-        detail(ui, content.inset(12, 0), model.error || reason || 'Preview   /   X to confirm', reason ? 'warn' : 'fg', SIZE.sm);
+        detail(ui, content.inset(12, 0), model.error || reason || (patch ? ', .  Move   /   Shift  Depth   /   X  Confirm' : 'Preview   /   X to confirm'), reason ? 'warn' : 'fg', SIZE.sm);
         return;
       }
       const interrupted = !running && run && run.state !== 'succeeded' && !model.selected;
@@ -163,9 +171,10 @@ function drawNearby(ui, box, model) {
   const points = model.samples;
   if (points.length > 1 && points.includes(choice)) {
     box.cutTop(10);
-    ui.heading(box.cutTop(32, 5), 'Select a spot', 'PREVIEW  /  ,  .');
-    drawSamples(ui, box.cutTop(45, 6), points, choice, 'area:' + context.revision, o => model.choose(o, context.revision));
-    detail(ui, box.cutTop(32, 8), points[0].label + '    →    ' + points.at(-1).label, 'fg');
+    const patch = sampleGrid(points).length > 1;
+    ui.heading(box.cutTop(32, 5), 'Select a spot', patch ? ', .  MOVE    SHIFT  DEPTH' : 'PREVIEW  /  ,  .');
+    drawSamples(ui, box.cutTop(patch ? 72 : 45, 6), points, choice, 'area:' + context.revision, o => model.choose(o, context.revision));
+    detail(ui, box.cutTop(32, 8), patch ? choice.label : points[0].label + '    →    ' + points.at(-1).label, 'fg');
   }
   const next = choice && groupOffers(context.offers.filter(o => o.requires.includes(choice.produces) && !sameStep(o, choice)));
   if (next?.length) {

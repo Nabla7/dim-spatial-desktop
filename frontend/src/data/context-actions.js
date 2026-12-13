@@ -42,6 +42,37 @@ function validGeometry(offer) {
 export const regionSamples = (offers, focus) => focus?.region
   ? offers.filter(o => o.region === focus.region && o.verb === focus.verb) : [];
 
+// The first two distinct positions give the column direction. The
+// perpendicular separates rows on a horizontal support in any TF frame.
+// Missing cells stay blank. Only provider-issued targets are selectable.
+export function sampleGrid(points) {
+  const line = [points];
+  if (points.length < 3 || points.some(o => !coords(o.position, 3))) return line;
+  const [x0, y0, z0] = points[0].position;
+  const dx = points[1].position[0] - x0, dy = points[1].position[1] - y0;
+  const step = Math.hypot(dx, dy);
+  if (step < 0.0001) return line;
+  const cells = points.map(o => {
+    const [x, y] = o.position;
+    return {
+      point: o,
+      column: Math.round(1000 * ((x - x0) * dx + (y - y0) * dy) / step),
+      row: Math.round(1000 * ((x - x0) * dy - (y - y0) * dx) / step),
+    };
+  });
+  const sorted = items => [...new Set(items)].sort((a, b) => a - b);
+  const rows = sorted(cells.map(c => c.row)), cols = sorted(cells.map(c => c.column));
+  if (rows.length === 1 || points.some(o => Math.abs(o.position[2] - z0) > 0.001)
+      || rows.length * cols.length > 2 * points.length) return line;
+  const grid = rows.map(() => Array(cols.length).fill(null));
+  for (const cell of cells) {
+    const row = grid[rows.indexOf(cell.row)], i = cols.indexOf(cell.column);
+    if (row[i]) return line;
+    row[i] = cell.point;
+  }
+  return grid;
+}
+
 export function groupOffers(offers, selected = null) {
   const groups = new Set(), result = [];
   for (const offer of offers) {
@@ -50,9 +81,10 @@ export function groupOffers(offers, selected = null) {
     if (groups.has(key)) continue;
     const points = regionSamples(offers, offer);
     groups.add(key);
-    // Endpoints are convenient when moving something back and forth.
+    // Preserve the familiar endpoints of the provider's first row.
+    const primary = sampleGrid(points).find(row => row.includes(points[0]));
     result.push(points.find(o => sameStep(o, selected))
-      || [points[0], points.at(-1), ...points].find(o => !o.reason) || offer);
+      || [points[0], primary.at(-1), ...points].find(o => o && !o.reason) || offer);
   }
   return result;
 }
@@ -204,9 +236,13 @@ export class ContextActions extends EventTarget {
     this.selected = current; this.error = null; this.emit();
   }
 
-  nudge(direction) {
-    const points = this.samples, index = points.indexOf(this.choice);
-    if (index >= 0 && points[index + direction]) this.choose(points[index + direction]);
+  nudge(direction, depth = false) {
+    const choice = this.choice, grid = sampleGrid(this.samples);
+    const row = grid.findIndex(cells => cells.includes(choice));
+    if (row < 0) return;
+    const column = grid[row].indexOf(choice);
+    const target = depth ? grid[row + direction]?.[column] : grid[row][column + direction];
+    if (target) this.choose(target);
   }
 
   cycle(direction) {
