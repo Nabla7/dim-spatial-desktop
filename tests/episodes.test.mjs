@@ -120,3 +120,40 @@ test('recorder separates idle bus samples from missing, old or ambiguous rates',
   bp.ratesUp = false;
   assert.deepEqual(episodes.activity, {total: 6, live: 0, idle: 0});
 });
+
+
+test('slow status queries cannot pile up or reverse a confirmed recording', async t => {
+  const e = setup(), calls = [];
+  let release;
+  e.app.blueprint.modules = [{id:'episodes',name:'EpisodeMonitorModule',
+    rpcs:fixture.modules.find(m=>m.name==='episodes').rpcs.map(rpc=>({...rpc,returns:rpc.return_type})), streams:[]}];
+  e.discover();
+  t.mock.method(gateway, 'callRpc', async (id, name, args, options) => {
+    calls.push([name, options.runId]);
+    if (name==='get_status') return new Promise(resolve => { release = resolve; });
+    return {ok:true,result:{state:'recording',episodes_saved:0,episodes_discarded:0,task_label:'test',ts:3}};
+  });
+  const slow = e.refresh();
+  await e.refresh(); await e.command('start');
+  release({ok:true,result:{state:'idle',episodes_saved:0,episodes_discarded:0,task_label:'test',ts:1}});
+  await slow;
+  assert.equal(e.recording,true);
+  assert.deepEqual(calls,[['get_status','run'],['command','run']]);
+});
+
+test('a delayed episode reply belongs only to its original blueprint run', async t => {
+  let done;
+  const e = setup();
+  e.app.blueprint.modules = [{id:'episodes',name:'EpisodeMonitorModule',
+    rpcs:fixture.modules.find(m=>m.name==='episodes').rpcs.map(rpc=>({...rpc,returns:rpc.return_type})), streams:[]}];
+  e.discover();
+  t.mock.method(gateway, 'callRpc', () => new Promise(resolve => { done = resolve; }));
+  const slow = e.command('start');
+  assert.equal(e.busy,'start');
+  await e.command('start');
+  e.app.blueprint.runId='restart'; e.discover();
+  assert.equal(e.busy,null);
+  done({ok:true,result:{state:'recording',episodes_saved:0,episodes_discarded:0,task_label:'first',ts:1}});
+  await slow;
+  assert.equal(e.status, null);
+});

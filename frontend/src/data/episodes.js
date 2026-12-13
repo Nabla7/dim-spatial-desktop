@@ -63,7 +63,7 @@ export class Episodes extends EventTarget {
   discover() {
     const found = findEpisodes(this.app.blueprint.modules), same = found?.control.id === this.found?.control.id && this.runId === this.app.blueprint.runId;
     this.found = found;
-    if (!same) { this.status = null; this.error = null; this.began = null; this.log = []; this.runId = this.app.blueprint.runId; this.unlisten(); if (found && this.watchers) this.listen(); }
+    if (!same) { this.busy = null; this.reading = null; this.status = null; this.error = null; this.began = null; this.log = []; this.runId = this.app.blueprint.runId; this.unlisten(); if (found && this.watchers) this.listen(); }
     this.emit();
   }
 
@@ -86,20 +86,26 @@ export class Episodes extends EventTarget {
 
   async refresh() {
     const control = this.found?.control;
-    if (!control) return;
+    if (!control || this.reading || this.busy) return;
+    // One status request at a time. An event or command arriving while the
+    // gateway is busy supersedes this snapshot, even on the same run.
+    const snapshot = this.reading = {status: this.status};
     try {
-      const answer = await gateway.callRpc(control.id, 'get_status', {});
-      if (control !== this.found?.control) return;
+      const answer = await gateway.callRpc(control.id, 'get_status', {}, {runId: this.runId});
+      if (snapshot !== this.reading || this.status !== snapshot.status) return;
       if (!answer.ok) throw new Error(String(answer.error).split('\n').pop());
       const status = readStatus(answer.result);
       if (!status) throw new Error('the episode control answered something that is not a status');
       this.error = null; this.take(status, false);
-    } catch (error) { this.error = error.message; this.emit(); }
+    } catch (error) {
+      if (snapshot === this.reading && this.status === snapshot.status) { this.error = error.message; this.emit(); }
+    } finally { if (snapshot === this.reading) this.reading = null; }
   }
 
   // event: the status came with the change itself (its time is the change's), not from asking.
   take(status, event) {
     if (!status) return;
+    this.error = null;
     const before = this.status, now = Date.now(), began = this.began;
     if (before && (status.saved > before.saved || status.discarded > before.discarded)) {
       // An episode ended. How long it ran: by the control's clock when it gave both ends, else by this machine's.
@@ -122,16 +128,25 @@ export class Episodes extends EventTarget {
 
   // start | save | discard. Only ever from a press.
   async command(event) {
-    const found = this.found;
+    const found = this.found, runId = this.runId, before = this.status;
     if (!found || this.busy) return;
+    this.reading = null;
     this.busy = event; this.emit();
+    const current = () => this.runId === runId && this.found?.control.id === found.control.id;
     try {
-      const answer = await gateway.callRpc(found.control.id, found.command.name, {[found.parameter]: event});
+      const answer = await gateway.callRpc(found.control.id, found.command.name, {[found.parameter]: event}, {runId});
+      if (!current() || this.status !== before) return;
       if (!answer.ok) throw new Error(String(answer.error).split('\n').pop());
       const status = readStatus(answer.result);
-      if (status) this.take(status, false); else await this.refresh();
-    } catch (error) { this.app.toast(`Episode ${event} failed: ${error.message}`, 'danger'); }
-    this.busy = null; this.emit();
+      if (status) this.take(status, false);
+    } catch (error) {
+      if (current() && this.status === before) this.app.toast(`Episode ${event} unconfirmed. ${error.message}`, 'danger');
+    } finally {
+      if (current()) {
+        this.busy = null; this.emit();
+        if (this.status === before) await this.refresh();
+      }
+    }
   }
 
   // Desktop samples bus traffic. A missing sample says nothing about writes to disk.

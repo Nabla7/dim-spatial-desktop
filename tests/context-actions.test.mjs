@@ -449,3 +449,66 @@ test('a one-off recovery missing from the new menu leaves no unusable draft', as
   assert.deepEqual(model.recent, []);
   assert.equal(model.owned, null);
 });
+
+
+test('a stream receipt for this press lets disarm cancel before an HTTP acknowledgement', async t => {
+  let reply;
+  const {post, x, controls, calls, model, notices} = setup(t, method => method === 'run_action'
+    ? new Promise((resolve, reject) => { reply = reject; }) : {ok: true});
+  post({...menu, menu_time_ms: 5100}); controls.arm(true); x();
+  const id = calls[0].kwargs.request_id;
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.equal(calls[0].kwargs.menu_time_ms, 5100);
+  post({...menu, menu_time_ms: 5400, run: {id:'ours', request_id:id, state:'running', steps:[pick]}});
+  assert.equal(model.pending, null);
+  controls.disarm();
+  assert.deepEqual(calls[1].kwargs, {run_id:'ours'});
+  reply(new TypeError('no reply')); await tick();
+  assert.equal(model.error, null);
+  assert.equal(notices.includes('no reply'), false);
+  assert.equal(calls.length, 2);
+});
+
+test('a lost routine reply stays pending until live evidence, with no automatic retry', async t => {
+  const {post, x, controls, calls, model} = setup(t, method => {
+    if (method === 'run_routine') throw Object.assign(new Error('timeout'), {status:0});
+    return {ok:true};
+  });
+  post({...menu, menu_time_ms:2100}); controls.arm(true);
+  await model.start(pick, 'r1', {id:'version', steps:[pick, unload]});
+  assert.ok(model.pending); x(); assert.equal(calls.length, 1);
+  post({...menu, menu_time_ms:3100});
+  assert.ok(model.pending);
+  const request = calls[0].kwargs.request_id;
+  post({...menu, menu_time_ms:5600, run:{id:'saved', request_id:request, steps:[pick,unload], state:'running'}});
+  assert.equal(model.owned.id, 'saved');
+  assert.equal(model.error,null);
+  controls.disarm();
+  assert.deepEqual(calls.at(-1).kwargs,{run_id:'saved'});
+  assert.equal(calls.length, 2);
+});
+
+test('another operator choosing the same item cannot fill in our missing receipt', async t => {
+  const {post, x, controls, calls, model} = setup(t, () => { throw new TypeError('unreachable'); });
+  post({...menu, menu_time_ms:0}); controls.arm(true); x(); await tick();
+  controls.disarm();
+  post({...menu, menu_time_ms:1400, run:{id:'theirs',request_id:'different',steps:[pick],state:'running'}});
+  assert.equal(model.pending, null);
+  assert.equal(model.owned, null);
+  assert.equal(calls.length, 1);
+  assert.match(model.error,/No matching start/);
+  assert.throws(() => readMenu(JSON.stringify({...menu,menu_time_ms:-1})),/menu time/);
+});
+
+test('send the blueprint run ID outside the action arguments', async t => {
+  const old = globalThis.location;
+  globalThis.location = {href:'http://localhost/apps/test/'};
+  t.after(() => { if (old) globalThis.location = old; else delete globalThis.location; });
+  let message;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    message = JSON.parse(opts.body);
+    return new Response('{"ok":true,"result":"run"}');
+  });
+  await gateway.callRpc('owner','run_action',{verb:'pick'},{runId:'blueprint'});
+  assert.deepEqual(message, {kwargs:{verb:'pick'},run_id:'blueprint'});
+});

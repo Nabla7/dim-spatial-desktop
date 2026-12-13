@@ -2,7 +2,7 @@
 // gesture can start a step. Keep the chosen target and observation revision
 // together through dispatch, even if the menu changes while a finger is down.
 import {gateway} from './gateway.js';
-import {words} from '../util.js';
+import {randomUUID, words} from '../util.js';
 
 const RPCS = {
   run_action: ['verb', 'target', 'revision'],
@@ -109,6 +109,8 @@ export function readMenu(data) {
   const menu = JSON.parse(data), c = menu?.context;
   if (menu?.version !== 2) throw Error('Unsupported action menu');
   if (menu.error) throw Error(String(menu.error));
+  if (menu.menu_time_ms !== undefined && (!Number.isSafeInteger(menu.menu_time_ms) || menu.menu_time_ms < 0))
+    throw Error('Invalid menu time');
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
       || !c.offers.every(o => validStep(o) && validGeometry(o) && Array.isArray(o.requires) && o.requires.length
         && o.requires.every(v => typeof v === 'string')
@@ -242,6 +244,17 @@ export class ContextActions extends EventTarget {
             this.selected = this.error = null;
           const finished = this.running && this.run.id === menu.run?.id && menu.run.state !== 'running';
           this.menu = menu; this.problem = null; this.received = performance.now();
+          // A receipt on the menu can precede the HTTP reply. Another
+          // operator choosing the same target has a different request ID.
+          const token = this.pending;
+          if (token?.requestId && menu.run?.request_id === token.requestId) {
+            this.error = null;
+            this.accept(token, menu.run.id);
+          } else if (token?.uncertain && menu.menu_time_ms > token.menuTime + 1200) {
+            this.pending = null;
+            this.breakSequence();
+            this.error = 'No matching start confirmed. Check the current action.';
+          }
           if (finished && !this.inspecting && ['failed', 'timeout'].includes(this.run.state))
             this.app.toast(this.run.detail || 'Action failed. See Routines for details.', 'warn', 7);
           this.finishStep();
@@ -296,13 +309,15 @@ export class ContextActions extends EventTarget {
 
   async send(method, kwargs, token) {
     try {
-      const reply = await gateway.callRpc(token.module, method, kwargs, {timeout: 5000});
+      const reply = await gateway.callRpc(token.module, method, kwargs, {timeout: 5000, runId: token.runId});
       if (!reply.ok) throw Error(reply.error || 'Command rejected');
       return reply.result;
     } catch (error) {
+      if (token.accepted) return null;
       if (token.runId === this.runId && token.module === this.provider?.module.id) {
-        this.error = error.message;
-        this.app.toast(error.message, 'warn');
+        token.uncertain = !!token.requestId && (error.status === 0 || error.status >= 500 || error instanceof TypeError);
+        this.error = token.uncertain ? 'No reply. Checking the live action.' : error.message;
+        this.app.toast(this.error, 'warn');
       }
       return null;
     } finally { this.emit(); }
@@ -337,25 +352,33 @@ export class ContextActions extends EventTarget {
     const reason = this.reason(offer, revision);
     if (reason) { this.error = reason; this.emit(); return; }
     if (routine) this.breakSequence();
+    const menuTime = this.menu.menu_time_ms;
     const token = this.pending = {module: this.provider.module.id, runId: this.runId,
+      menuTime, requestId: menuTime === undefined ? null : randomUUID(),
       choice: routine ? null : {verb: offer.verb, target: offer.target}};
     this.error = null; this.emit();
+    const receipt = token.requestId ? {request_id: token.requestId, menu_time_ms: menuTime} : {};
     const id = routine
-      ? await this.send('run_routine', {routine_id: routine.id, targets: routine.steps.map(s => s.target), revision}, token)
-      : await this.send('run_action', {verb: offer.verb, target: offer.target, revision}, token);
-    if (this.pending === token) {
-      this.pending = null;
-      if (!id || token.seen && token.seen !== id) { this.breakSequence(); token.choice = null; }
-    }
-    if (id && token.runId === this.runId) {
-      if (token.cancelled || !this.controls.armed || token.module !== this.provider?.module.id) {
-        await this.send('cancel_run', {run_id: id}, token);
-      } else {
-        this.owned = {id, choice: token.choice};
-        this.finishStep();
-      }
-    }
+      ? await this.send('run_routine', {routine_id: routine.id, targets: routine.steps.map(s => s.target), revision, ...receipt}, token)
+      : await this.send('run_action', {verb: offer.verb, target: offer.target, revision, ...receipt}, token);
+    if (token.accepted || token.uncertain) return;
+    if (id) this.accept(token, id);
+    else if (this.pending === token) { this.pending = null; this.breakSequence(); }
     this.emit();
+  }
+
+  accept(token, id) {
+    token.accepted = true;
+    if (this.pending === token) this.pending = null;
+    if (token.runId !== this.runId) return;
+    if (token.cancelled || !this.controls.armed || token.module !== this.provider?.module.id) {
+      if (this.run?.id !== id || this.running)
+        void this.send('cancel_run', {run_id: id}, {module: token.module, runId: token.runId});
+      return;
+    }
+    if (token.seen && token.seen !== id) { this.breakSequence(); token.choice = null; }
+    this.owned = {id, choice: token.choice};
+    this.finishStep();
   }
 
   async save(name, steps) {

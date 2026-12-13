@@ -16,6 +16,7 @@ const runOf = app => app.blueprint.runId || app.blueprint.name;
 
 // The state in a few words and its tone.
 function stateOf(episodes) {
+  if (episodes.busy) return [{start:'STARTING…', save:'SAVING…', discard:'DISCARDING…'}[episodes.busy], 'warn'];
   if (!episodes.status) return episodes.error ? ['NO ANSWER', 'warn'] : ['ASKING…', 'muted'];
   return episodes.recording ? ['RECORDING', 'danger'] : ['READY', 'ok'];
 }
