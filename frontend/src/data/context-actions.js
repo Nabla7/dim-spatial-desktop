@@ -126,6 +126,7 @@ export function readMenu(data) {
         && Object.values(o.destinations).every(v => typeof v === 'string'))))
       || new Set(objects.map(o => o.target)).size !== objects.length) throw Error('Invalid observed objects');
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
+      || (c.drive_reason != null && typeof c.drive_reason !== 'string')
       || !c.offers.every(o => validStep(o) && validGeometry(o) && Array.isArray(o.requires) && o.requires.length
         && (o.via == null || validStep(o.via)) && (o.method == null || typeof o.method === 'string')
         && o.requires.every(v => typeof v === 'string')
@@ -195,8 +196,17 @@ export class ContextActions extends EventTarget {
     this.focusId = null; this.editor = null; this.interruption = null;
     this.problem = null; this.error = null; this.pending = null; this.owned = null;
     this.recent = []; this.receipts = [];
+    let driveNotice = null;
     controls.addEventListener('drive', () => {
-      if (!controls.moving) return;
+      if (!controls.moving) { driveNotice = null; return; }
+      const blocked = !this.stale && this.context?.drive_reason;
+      if (blocked) {
+        // Only the controller can reject motion. Keep the chosen placement
+        // visible and explain this press once, never once per drive packet.
+        if (driveNotice !== blocked) this.app.toast(blocked, 'warn');
+        driveNotice = blocked;
+        return;
+      }
       this.breakSequence();
       // Driving leaves the previous stance. Let the provider show where
       // to line up next, even if the same work area stays in view.
@@ -396,7 +406,7 @@ export class ContextActions extends EventTarget {
     if (current.reason) return current.reason;
     if (!c.armed) return 'Arm in Control';
     if (c.xr.ownsInputs || c.xr.sceneInputLocked) return 'Release headset control';
-    if (this.driving) return 'Stop driving first';
+    if (this.driving) return this.context.drive_reason || 'Stop driving first';
     return null;
   }
 

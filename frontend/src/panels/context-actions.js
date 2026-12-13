@@ -77,7 +77,7 @@ function openDeck(app) {
       } else if (interrupted) {
         // A controller can report cancellation when cleaning up a failed
         // step. Use the matching routine outcome, never a previous run.
-        const outcome = model.receipt === failure && !running ? run : failure;
+        const outcome = model.receipt === failure && !running && run?.state !== 'succeeded' ? run : failure;
         const progress = outcome.total > 1 ? '   ·   ' + (outcome.step - 1) + ' of ' + outcome.total + ' complete' : '';
         detail(ui, content.cutTop(34), words(outcome.state).toUpperCase() + progress, 'warn', SIZE.sm);
         detail(ui, content, (outcome === run && model.cancelReason) || outcome.detail || failure.detail, 'fg', SIZE.sm);
@@ -138,7 +138,8 @@ export function drawActionControls(app, ui, box) {
     const focus = model.focus;
     const message = model.error || model.problem || (focus && [focus.name, focus.hint].filter(Boolean).join(' · '));
     if (model.focusId) ui.button(box.cutRight(50, 8), '', () => model.focusObject(null, revision), {id: 'clear-focus', icon: 'close'});
-    ui.wrap(message || 'Select a marked object to see its actions.', box, {size: SIZE.sm, maxLines: 2});
+    const unavailable = !model.stale && context.offers.length && context.offers.every(o => o.reason);
+    ui.wrap(message || (unavailable && context.detail) || 'Select a marked object to see its actions.', box, {size: SIZE.sm, maxLines: 2});
     return;
   }
   const reason = model.reason(choice, revision);
@@ -160,15 +161,16 @@ export function drawActionControls(app, ui, box) {
 function drawProgress(ui, box, model, state) {
   const {run, context, running} = model;
   if (!run) return;
-  const tone = running ? 'primary' : run.state === 'succeeded' ? 'ok' : 'warn';
+  const lost = run.state === 'succeeded' && ['failed', 'cancelled'].includes(model.receipt?.state);
+  const tone = running ? 'primary' : run.state === 'succeeded' && !lost ? 'ok' : 'warn';
   const header = box.cutTop(42, 4);
   if (running) ui.button(header.cutRight(119, 8), 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
   else if (run.results?.length) ui.button(header.cutRight(131, 8), 'Results', () => {
     state.results = state.results === run.id ? null : run.id;
   }, {id: 'results:' + run.id, icon: state.results === run.id ? 'down' : 'chevron', size: SIZE.sm});
-  detail(ui, header, run.name + '   /   ' + words(run.state).toUpperCase(), tone, SIZE.sm);
+  detail(ui, header, run.name + '   /   ' + words(lost ? model.receipt.state : run.state).toUpperCase(), tone, SIZE.sm);
   box.cutTop(10, 7).cols(run.steps.length, 4).forEach((part, i) => {
-    const done = i < run.step - 1 || (run.state === 'succeeded' && i < run.step);
+    const done = i < run.step - 1 || (!lost && run.state === 'succeeded' && i < run.step);
     ui.ctx.fillStyle = ui.tone(done ? 'ok' : i === run.step - 1 ? tone : 'muted', i < run.step ? 1 : 0.22);
     ui.ctx.fillRect(part.x, part.y, part.w, part.h);
   });
@@ -179,7 +181,7 @@ function drawProgress(ui, box, model, state) {
     const label = title(action.verb) + ' · ' + (item?.name || current?.object_name || title(action.target));
     detail(ui, box.cutTop(34, 5), 'Step ' + run.step + ' of ' + run.total + '   /   ' + label, tone, SIZE.sm);
   }
-  const message = run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
+  const message = lost ? model.receipt.detail : run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
     ? 'All ' + run.total + ' actions confirmed' : model.cancelReason || run.detail;
   const style = {size: SIZE.xs, family: 'mono', maxLines: 4, lineHeight: 1.3, color: ui.tone(tone === 'warn' ? tone : 'fg')};
   const height = ui.wrap(message, box, {...style, measure: true});
@@ -190,7 +192,9 @@ function drawResults(ui, box, model) {
   const {run, context} = model;
   ui.heading(box.cutTop(37, 8), 'Step results', run.results.length + ' / ' + run.total);
   for (const [i, step] of run.steps.entries()) {
-    const offer = context.offers.find(o => sameStep(o, step)), result = run.results[i];
+    const offer = context.offers.find(o => sameStep(o, step));
+    const result = run.state === 'succeeded' && i === run.step - 1 && model.receipt
+      ? model.receipt : run.results[i];
     const attempted = i < run.step, row = box.cutTop(38, 4);
     const status = result?.state === 'succeeded' ? 'Confirmed' : attempted ? 'Stopped' : 'Not run';
     const tone = result?.state === 'succeeded' ? 'ok' : attempted ? 'warn' : 'muted';
@@ -214,6 +218,7 @@ function drawNearby(ui, box, model, state, addToFlow) {
     }
     return;
   }
+  if (context.drive_reason) lineWrap(ui, box, context.drive_reason, 'warn');
   const selecting = objects.some(obj => model.choices.some(o => o.target === obj.target));
   if (selecting) {
     ui.heading(box.cutTop(35, 10), 'In the room', objects.length + ' objects');

@@ -756,6 +756,24 @@ test('X over another placement marker previews that destination before dispatch'
   assert.equal(calls[0].kwargs.target,other.target);
 });
 
+test('a provider reserving the stance explains drive once and keeps the selected placement',async t=>{
+  const {post,controls,model,notices,calls,x}=setup(t);
+  const drive_reason='Place the load first';
+  post({...menu,context:{...menu.context,state:'loaded',drive_reason}});
+  controls.arm(true);
+  model.choose(other,'r1');
+  controls.moving=true;
+  for(let i=0;i<5;i++) controls.dispatchEvent(new Event('drive'));
+  assert.equal(model.reason(),drive_reason);
+  assert.deepEqual(notices.filter(x=>x===drive_reason), [drive_reason]);
+  assert.equal(model.choice.target,other.target);
+  x();await tick();
+  assert.equal(calls.length,0);
+  controls.moving=false; controls.dispatchEvent(new Event('drive'));
+  x();await tick();
+  assert.equal(calls[0].kwargs.target,other.target);
+});
+
 test('driving clears object focus as well as a manually selected action',t=>{
   const {post,controls,model}=setup(t);
   const crate={target:'crate',name:'Crate',position:[0,0,1],distance_m:0.6};

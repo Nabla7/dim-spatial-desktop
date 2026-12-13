@@ -277,6 +277,7 @@ test('deck names the selected spot, scrubs in two dimensions and surfaces a late
     model.run = {state:'succeeded'};
     model.choice = recovery; model.choices = [recovery]; model.samples = [];
     context.current = {state:'cancelled', detail:'Lost bilateral grasp'};
+    model.receipt = context.current;
     panel.draw(ui,new Rect(0,0,1650,72));
     assert.ok(text.includes(context.current.detail));
     assert.ok(text.some(t=>t.includes('CANCELLED')));

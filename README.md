@@ -134,6 +134,9 @@ with the controls disarmed.
   action on the same object. **[** and **]** cycle choices. **X** or
   the action button confirms. If you point at a different object, the
   first X selects it. While editing or reviewing, X cannot start a step.
+- Some actions require a fixed stance. When the controller reports a
+  drive restriction, a drive attempt shows its reason and keeps the selected
+  destination. Release the drive input before confirming the next action.
 - For placement, select a marked destination or adjust a sampled region
   by dragging the strip. Use comma and period to move sideways and add
   Shift for depth. The outline shows the footprint. Amber samples are
