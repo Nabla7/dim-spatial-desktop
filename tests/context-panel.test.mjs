@@ -247,3 +247,43 @@ test('deck names the selected spot, scrubs in two dimensions and surfaces a late
     assert.match(buttons.get('act:recover:bench:c7').label,/Reset stance/);
   } finally { life.abort(); }
 });
+
+
+test('Detail magnifies a fixed spot and yields to driving, manual zoom and headset mode', () => {
+  const view = Object.create(ActionView.prototype);
+  const target = {scale: 0.3, center: new THREE.Vector3(1,2,0), yaw: 0};
+  const stage = {target, table: {visible:true}, clipping:true, setClipping(on) { this.clipping = on; }};
+  const size = new THREE.Box3(new THREE.Vector3(-0.2,-0.3,0), new THREE.Vector3(0.2,0.3,1.5));
+  const layers = {framed:true, follow:'robot', robotModel:() => ({bounds:()=>size})};
+  const model = {available:true, stale:false, emit() {}};
+  const app = {stage, xr:{}, controls:{moving:false}};
+  Object.assign(view, {model, layers, app, active:true});
+  view.widen(true);
+  const wide = target.scale, z = target.center.z;
+  view.inspect(true);
+  assert.ok(!view.closeup);
+  view.nearby = new THREE.Vector3(1.3,2,0.76);
+  view.inspect(true);
+  assert.ok(target.scale > 2 * wide);
+  view.nearby.x = 1.5;
+  view.frameDetail();
+  assert.equal(target.center.x, 1.3);
+  assert.ok(target.center.z > 0.76);
+  app.controls.moving = true;
+  view.frameDetail();
+  assert.ok(!view.closeup);
+  assert.equal(target.scale, wide);
+  assert.equal(target.center.z, z);
+  app.controls.moving = false;
+  view.inspect(true);
+  target.scale = 0.9;
+  view.frameDetail();
+  assert.equal(target.scale, 0.9);
+  assert.ok(!view.closeup);
+  view.inspect(true);
+  app.xr.presenting = true;
+  view.widen(false);
+  assert.equal(target.center.z, 0);
+  assert.equal(target.scale, 0.9);
+  assert.ok(!view.closeup && !view.canInspect);
+});

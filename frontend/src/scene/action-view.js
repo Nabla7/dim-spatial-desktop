@@ -103,6 +103,8 @@ export class ActionView {
       table.visible = false;
       stage.setClipping(false);
     } else {
+      this.inspect(false);
+      this.nearby = null;
       const room = this.room;
       if (target.scale === room.scale && !stage.lifeSize) target.scale = room.priorScale;
       if (target.center.z === room.z) target.center.z = room.floor;
@@ -119,6 +121,45 @@ export class ActionView {
       this.room = null;
     }
     this.model.emit();
+  }
+
+  // Magnify a patch of the work surface. Stay on that spot during
+  // a grasp instead of following every small motion of either hand.
+  get canInspect() {
+    return !!this.room && this.canWiden && !!this.layers.follow && !!this.nearby
+      && !this.model.stale && !this.app.controls.moving;
+  }
+
+  inspect(on) {
+    if (!!this.closeup === on) return;
+    const {stage} = this.app, {target} = stage;
+    if (on) {
+      if (!this.canInspect) return;
+      const center = this.nearby.clone();
+      center.z += 0.07 * this.room.span;
+      const scale = Math.min(4, Math.max(target.scale, 2.45 / this.room.span));
+      this.closeup = {center, scale, prior: target.scale, z: target.center.z, follow: this.layers.follow};
+      target.scale = scale;
+    } else {
+      const {scale, prior, center, z} = this.closeup;
+      if (target.scale === scale && !stage.lifeSize) target.scale = prior;
+      if (target.center.z === center.z) target.center.z = z;
+      this.closeup = null;
+    }
+    this.model.emit();
+  }
+
+  frameDetail() {
+    const {closeup, layers, app, model} = this;
+    if (!closeup) return;
+    const target = app.stage.target;
+    if (model.stale || app.controls.moving || layers.follow !== closeup.follow
+        || target.scale !== closeup.scale || !model.available
+        || Math.hypot(closeup.center.x - target.center.x, closeup.center.y - target.center.y) > this.room.span) {
+      this.inspect(false);
+      return;
+    }
+    target.center.copy(closeup.center);
   }
 
   // A chase camera can end up outside a window or behind a wall. Cut
@@ -308,6 +349,8 @@ export class ActionView {
     anchor.visible = this.outline.visible = false;
     if (this.spots) this.spots.visible = false;
     if (this.room && (!this.canWiden || !model.available || stage.clipping)) this.widen(false);
+    this.nearby = null;
+    this.frameDetail();
     const clear = () => { if (this.pins.size) this.refreshPins(null, []); };
     if (!model.available || model.inspecting || model.stale) return clear();
     const context = model.context, tf = layers.tf;
@@ -325,7 +368,8 @@ export class ActionView {
       }
       const m = tf.lookup(layers.follow)?.elements;
       if (m) {
-        const error = delta(-Math.atan2(m[1], m[0]) - 0.72 - stage.target.yaw);
+        const angle = this.closeup ? 1.15 : 0.72;
+        const error = delta(-Math.atan2(m[1], m[0]) - angle - stage.target.yaw);
         if (Math.abs(error) > 0.09) stage.target.yaw += Math.sign(error) * Math.min(dt * 2.4, Math.abs(error) * dt * 3);
       }
     }
@@ -340,6 +384,7 @@ export class ActionView {
     const dx = anchor.position.x - center.x, dy = anchor.position.y - center.y;
     const limit = stage.radius * 0.76 / scale, range = Math.hypot(dx, dy);
     const far = stage.clipping && !stage.lifeSize && range > limit;
+    if (this.room && range < this.room.span) this.nearby = anchor.position;
     const visible = this.active && !active && !model.running && !model.pending && this.app.dock.has('context:deck')
       && !this.app.controls.moving && !this.app.controls.aiming;
     if (visible) this.refreshPins(pose, sceneChoices(model.choices, target), center, stage.clipping && !stage.lifeSize ? limit : Infinity);
@@ -356,9 +401,9 @@ export class ActionView {
     const ready = !active && !model.reason(target);
     const distance = far && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
     this.draw(far ? target.object_name + distance : ready ? 'X   ' + target.label : target.object_name, ready);
-    const width = THREE.MathUtils.clamp((this.room ? 0.34 : 0.25) / scale, 0.35, 1.1);
+    const width = THREE.MathUtils.clamp((this.room ? 0.34 : 0.25) / scale, this.closeup ? 0.14 : 0.35, 1.1);
     this.badge.scale.set(width, width * 144 / 512, 1);
-    this.badge.position.z = far ? 0.045 / scale : this.room ? 0.27 : 0.23;
+    this.badge.position.z = far ? 0.045 / scale : this.closeup ? 0.155 : this.room ? 0.27 : 0.23;
     this.ring.position.z = 0.018;
     this.ring.scale.setScalar(this.pins.size ? 0.62 : 1);
     this.ring.visible = !far;

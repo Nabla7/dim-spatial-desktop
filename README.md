@@ -124,7 +124,10 @@ restores your layers. The location marker follows the live coordinate
 frame. An arrow at the edge points to a destination outside the view.
 Choose **Room** on a flat display to follow the robot around the room.
 It cuts through foreground walls while following. **Table** restores
-the tabletop. The Layers panel shows file progress during a cold load.
+the tabletop. Press **C** or **Detail** in Room to check a close-up of
+the selected work area. The view stays on that spot during a grasp. Press
+**C** again or drive to return to the wider view. The Layers panel shows
+file progress during a cold load.
 
 - Open **Control** and arm. Stop driving before interacting. Use **[**
   and **]** to cycle actions, then **X** or the action button to start.

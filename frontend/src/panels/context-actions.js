@@ -62,6 +62,9 @@ function openDeck(app, control, dismiss) {
         () => view.toggle(), {id: 'task-view', icon: view.active ? 'grid' : 'eye', size: SIZE.xs});
       if (view.canWiden) ui.button(content.cutRight(114, 10), view.room ? 'TABLE' : 'ROOM',
         () => view.widen(!view.room), {id: 'room-view', size: SIZE.xs, on: !!view.room});
+      if (view.room) ui.button(content.cutRight(130, 10), view.closeup ? 'C   WIDE' : 'C   DETAIL',
+        () => view.inspect(!view.closeup), {id: 'room-detail', size: SIZE.xs,
+          enabled: !!view.closeup || view.canInspect, on: !!view.closeup});
       const points = running || stale ? [] : model.samples;
       const adjusting = points.length > 1 && points.includes(choice);
       const alternative = model.alternative;

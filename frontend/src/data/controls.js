@@ -331,8 +331,15 @@ export class Controls extends EventTarget {
   }
 
   key(event, down) {
-    if (!this.armed || this.app.text.active || event.metaKey || event.ctrlKey) return;
-    const code = event.code;
+    if (this.app.text.active || event.metaKey || event.ctrlKey) return;
+    const code = event.code, view = this.app.actionView;
+    if (code === 'KeyC' && down && !event.repeat && !event.altKey && !event.shiftKey && !event.isComposing
+        && this.app.dock?.has('context:deck') && (view?.canInspect || view?.closeup)) {
+      event.preventDefault();
+      view.inspect(!view.closeup);
+      return;
+    }
+    if (!this.armed) return;
     if (down && !event.repeat && !event.altKey && !event.isComposing
         && this.app.dock?.has('context:deck') && this.contextual.choice) {
       if (code === 'KeyX' && !event.shiftKey && !this.contextual.reason()) {

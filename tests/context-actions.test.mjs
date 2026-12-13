@@ -357,3 +357,17 @@ test('fresh evidence controls which other actions are available at a marker', t 
   show([pick,slide]); model.received = -Infinity;
   assert.equal(model.alternative, null);
 });
+
+
+test('C switches the visible camera even before arming and never calls control', t => {
+  const {app, x, calls} = setup(t);
+  let count = 0;
+  app.actionView = {canInspect:true, inspect() { count++; }};
+  const press = extra => x({code:'KeyC', ...extra});
+  press({ctrlKey:true}); press({repeat:true});
+  app.text.active = true; press();
+  assert.equal(count, 0);
+  app.text.active = false; press();
+  assert.equal(count, 1);
+  assert.deepEqual(calls, []);
+});
