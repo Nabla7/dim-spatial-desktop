@@ -62,13 +62,15 @@ function openDeck(app, control, dismiss) {
         () => view.toggle(), {id: 'task-view', icon: view.active ? 'grid' : 'eye', size: SIZE.xs});
       if (view.canWiden) ui.button(content.cutRight(114, 10), view.room ? 'TABLE' : 'ROOM',
         () => view.widen(!view.room), {id: 'room-view', size: SIZE.xs, on: !!view.room});
-      const button = content.cutRight(247, 14);
+      const points = running || stale ? [] : model.samples;
+      const adjusting = points.length > 1 && points.includes(choice);
+      const button = content.cutRight(adjusting ? 184 : 247, 14);
       if (running) {
         ui.button(button, 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', sub: 'Hold current pose'});
       } else if (!app.controls.armed && !app.dock.has('control')) {
         ui.button(button, 'CONTROL', control, {id: 'control', icon: 'robot', sub: 'Arm to interact'});
       } else {
-        const label = model.pending ? 'Starting…' : choice ? choice.label : 'No action';
+        const label = model.pending ? 'Starting…' : adjusting ? 'Confirm' : choice ? choice.label : 'No action';
         ui.button(button, (ready ? 'X    ' : '') + label, () => model.start(choice, revision),
           {id: choice ? 'act:' + key(choice) + ':' + revision : 'none', enabled: ready, on: ready, size: SIZE.md});
       }
@@ -77,23 +79,28 @@ function openDeck(app, control, dismiss) {
         ui.button(content.cutRight(108, 12), (index + 1) + ' / ' + choices.length,
           () => model.cycle(1), {id: 'cycle', size: SIZE.sm, sub: '[   ]  Cycle'});
       }
-      const top = content.cutTop(39);
-      const points = running || stale ? [] : model.samples;
-      if (points.length > 1 && points.includes(choice)) {
+      if (adjusting) {
         const patch = sampleGrid(points).length > 1;
-        detail(ui, top.cutLeft(185, 8), patch ? 'Drag to preview' : ',  .    Adjust spot', 'fg');
-        drawSamples(ui, top, points, choice, 'spot:' + revision, o => model.choose(o, revision));
-        detail(ui, content.inset(12, 0), model.error || reason || (patch ? ', .  Move   /   Shift  Depth   /   X  Confirm' : 'Preview   /   X to confirm'), reason ? 'warn' : 'fg', SIZE.sm);
+        const description = content.cutLeft(Math.min(404, content.w * 0.53), 16).inset(12, 0, 0, 0);
+        const help = patch ? 'Drag or , .   /   Shift for depth' : 'Drag or , . to preview';
+        detail(ui, description.cutTop(39), choice.label, 'primary', SIZE.md);
+        detail(ui, description, model.error || reason || help, model.error || reason ? 'warn' : 'fg', SIZE.xs);
+        drawSamples(ui, content, points, choice, 'spot:' + revision, o => model.choose(o, revision));
         return;
       }
-      const interrupted = !running && run && run.state !== 'succeeded' && !model.selected;
-      const title = !choice && run ? words(run.state).toUpperCase() : running ? (run.step || 1) + '/' + run.total + '   ' + (focus?.label || run.name)
-        : (interrupted ? words(run.state).toUpperCase() + '   /   ' : '') + (focus?.object_name || words(context?.state || 'Nearby actions'));
+      const top = content.cutTop(39);
+      // A completed decision can leave a monitored hold. If that later
+      // fails, the current observation takes precedence over the old run.
+      const failure = !running && !stale && ['failed', 'cancelled'].includes(context?.current?.state) && context.current;
+      const outcome = failure || run;
+      const interrupted = !running && outcome && outcome.state !== 'succeeded' && !model.selected;
+      const title = !choice && outcome ? words(outcome.state).toUpperCase() : running ? (run.step || 1) + '/' + run.total + '   ' + (focus?.label || run.name)
+        : (interrupted ? words(outcome.state).toUpperCase() + '   /   ' : '') + (focus?.object_name || words(context?.state || 'Nearby actions'));
       ui.text(title, top.x + 12, top.cy + 2, {size: SIZE.lg, family: 'display', weight: 600, max: top.w - 212, color: ui.tone(interrupted ? 'warn' : ready ? 'primary' : 'fg')});
       ui.text(tag, top.r, top.cy, {align: 'right', size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: 192});
       // Keep the rejection in the progress panel. A stale failure must not
       // conceal a new recovery option or changing grip/support evidence.
-      const problem = model.error || (stale || !running ? reason : null);
+      const problem = model.error || (stale || !running ? reason : null) || (interrupted && failure?.detail);
       const pointed = view.hovered?.mesh.visible && view.hovered.offer;
       const message = running ? words(run.detail) + '   /   ' + context.detail
         : pointed ? 'Select   /   ' + pointed.label + '   ·   ' + pointed.object_name

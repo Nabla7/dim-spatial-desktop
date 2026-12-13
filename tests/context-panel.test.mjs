@@ -7,6 +7,7 @@ const hook = registerHooks({resolve(specifier, context, next) {
   return next(specifier, context);
 }});
 const {openControl} = await import('../frontend/src/panels/control.js');
+const {watchActions} = await import('../frontend/src/panels/context-actions.js');
 const {Rect} = await import('../frontend/src/ui/rect.js');
 const THREE = await import('three');
 const {ActionView} = await import('../frontend/src/scene/action-view.js');
@@ -201,4 +202,48 @@ test('other scene choices are selectable in TF, and release cannot cross a revis
   view.refreshPins(null, []);
   assert.equal(layers.root.children.length, 0);
   assert.equal(handlers.size, 0);
+});
+
+
+test('deck names the selected spot, scrubs in two dimensions and surfaces a later interruption', () => {
+  const points = [0,1,2].flatMap(x => [0,1,2].map(y => ({
+    verb:'place', target:x + '-' + y, position:[x,y,0], label:'14.5 cm left · 5 cm closer',
+  })));
+  const calls = [], text = [], buttons = new Map(), life = new AbortController();
+  const context = {state:'held', revision:'c7', offers:points};
+  const model = Object.assign(new EventTarget(), {
+    available:true, choice:points[0], choices:[points[0]], samples:points, context, reason:() => null,
+    choose: (o,r) => calls.push(['choose',o.target,r]), start: (o,r) => calls.push(['start',o.target,r]),
+  });
+  let panel, spot;
+  const app = {
+    controls:Object.assign(new EventTarget(), {armed:true,contextual:model}),
+    blueprint:Object.assign(new EventTarget(), {running:true}), replay:new EventTarget(), scenes:new EventTarget(),
+    dock:Object.assign(new EventTarget(), {has:()=>false,open:p=>{panel=p;}}),
+    actionView:{available:true, canWiden:true},
+    panel: opts=>({...opts,signal:life.signal,invalidate(){}}),
+  };
+  const ui = {tone:k=>k, text:t=>text.push(t), ctx:{fillRect(){}},
+    button:(_box,label,cb,opts)=>buttons.set(opts.id,{label,cb}),
+    region:(rect,opts)=>{spot={rect,...opts};},
+  };
+  watchActions(app, () => {});
+  try {
+    model.dispatchEvent(new Event('change'));
+    panel.draw(ui,new Rect(0,0,1650,72));
+    assert.ok(text.includes(points[0].label));
+    const {rect,onDown,onDrag} = spot;
+    assert.equal(rect.h,72);
+    onDown(rect.x+1,rect.y+1); onDrag(rect.r-1,rect.b-1);
+    assert.deepEqual(calls, [['choose','0-0','c7'],['choose','2-2','c7']]);
+    assert.match(buttons.get('act:place:0-0:c7').label,/X\s+Confirm/);
+    const recovery = {verb:'recover', target:'bench',label:'Reset stance',object_name:'Bench'};
+    model.run = {state:'succeeded'};
+    model.choice = recovery; model.choices = [recovery]; model.samples = [];
+    context.current = {state:'cancelled', detail:'Lost bilateral grasp'};
+    panel.draw(ui,new Rect(0,0,1650,72));
+    assert.ok(text.includes(context.current.detail));
+    assert.ok(text.some(t=>t.includes('CANCELLED')));
+    assert.match(buttons.get('act:recover:bench:c7').label,/Reset stance/);
+  } finally { life.abort(); }
 });
