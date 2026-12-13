@@ -88,6 +88,33 @@ test('the cue follows the measured transform, points to distant targets and clea
   view.update(0.01); assert.equal(view.anchor.visible, false);
 });
 
+test('a blocked stance points in the registered direction, shows range and reuses the geometry on approach', () => {
+  const view = Object.create(ActionView.prototype);
+  const target = {verb:'approach', target:'edge', label:'Line up', object_name:'Edge', reason:'Turn left',
+    position:[0,0,0], distance_m:0.72, footprint:[[0.21,0],[0.08,0.15],[-0.12,0.15],[-0.12,-0.15],[0.08,-0.15]]};
+  const context = {frame_id:'aisle',offers:[target]};
+  const model = {available:true,context,choice:target,options:[target],reason:()=>target.reason};
+  const pose = new THREE.Matrix4().makeRotationZ(Math.PI / 2);
+  const tf = {root:'map',knows:()=>true,rootOf:()=> 'map',lookup:()=>pose};
+  const colors = {warn:new THREE.Color('orange'),primary:new THREE.Color('cyan')};
+  const app = {stage:{view:{center:new THREE.Vector3(),scale:0.4},radius:1},dock:{has:()=>false},theme:{three:colors}};
+  const labels = [];
+  Object.assign(view, {model, layers:{tf}, app, pins:new Map(), draw(label){labels.push(label);}, active:true,
+    outline:new THREE.LineLoop(),fill:new THREE.Mesh(),anchor:new THREE.Group(),badge:new THREE.Sprite(),arrow:new THREE.Mesh(),ring:new THREE.Mesh()});
+  view.outline.add(view.fill);
+  view.update(0.01);
+  const geometry = view.fill.geometry;
+  assert.equal(geometry.index.count, 9);
+  const nose = view.fill.localToWorld(new THREE.Vector3(0.21,0,0));
+  assert.ok(Math.abs(nose.y - 0.21) < 1e-6);
+  assert.ok(view.fill.material.color.equals(colors.warn));
+  target.reason = null;
+  view.update(0.01);
+  assert.equal(geometry, view.fill.geometry);
+  assert.ok(view.fill.material.color.equals(colors.primary));
+  assert.deepEqual(labels, ['Edge · 0.7 m', 'X   Line up']);
+});
+
 test('a scene hit previews the nearest offered point in a rotated frame, and disappears on expiry', () => {
   const view = Object.create(ActionView.prototype);
   const surface = [0,1,2].map(i=>({verb:'place', target:'rack-' + i, region:'shelf', label:'Store',
@@ -106,7 +133,7 @@ test('a scene hit previews the nearest offered point in a rotated frame, and dis
     theme:{three:colors}, pointers:{pick(_dots, h){click=h.onClick;}}};
   app.controls = {};
   Object.assign(view, {model, layers:{tf,root}, app, pins: new Map(), draw() {}, active:true,
-    outline:new THREE.LineLoop(),anchor:new THREE.Group(),badge:new THREE.Sprite(),arrow:new THREE.Mesh(),ring:new THREE.Mesh()});
+    outline:new THREE.LineLoop(),fill:new THREE.Mesh(),anchor:new THREE.Group(),badge:new THREE.Sprite(),arrow:new THREE.Mesh(),ring:new THREE.Mesh()});
   view.update(0.01);
   assert.ok(view.spots.visible && view.outline.visible && !view.ring.visible);
   const hit = {point:root.localToWorld(new THREE.Vector3(-0.018,0.3,0.318))};

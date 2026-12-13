@@ -34,6 +34,12 @@ export class ActionView {
     this.outline.renderOrder = 16;
     this.outline.visible = false;
     this.anchor.add(this.outline);
+    this.fill = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+      depthWrite: false, depthTest: false, transparent: true, opacity: 0.18, side: THREE.DoubleSide
+    }));
+    this.fill.renderOrder = 15;
+    this.fill.position.z = 0.014;
+    this.outline.add(this.fill);
     this.spots = null;
     this.pins = new Map(); this.hovered = null;
     // Keep an off-table cue inside the hexagon, pointing along the actual
@@ -244,9 +250,13 @@ export class ActionView {
         outline.geometry.dispose();
         outline.geometry = new THREE.BufferGeometry().setFromPoints(
           target.footprint.map(([x, y]) => new THREE.Vector3(x, y, 0.015)));
+        this.fill.geometry.dispose();
+        this.fill.geometry = new THREE.ShapeGeometry(new THREE.Shape(
+          target.footprint.map(([x, y]) => new THREE.Vector2(x, y))));
       }
       outline.quaternion.setFromRotationMatrix(pose);
       outline.material.color.copy(target.reason ? colors.warn : ready ? colors.primary : colors.fg);
+      this.fill.material.color.copy(outline.material.color);
       outline.visible = true;
       this.ring.visible = false;
     }
@@ -399,8 +409,9 @@ export class ActionView {
       this.arrow.position.z = 0.005 / scale;
     }
     const ready = !active && !model.reason(target);
-    const distance = far && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
-    this.draw(far ? target.object_name + distance : ready ? 'X   ' + target.label : target.object_name, ready);
+    const showRange = far || (!ready && target.footprint && !target.region);
+    const distance = showRange && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
+    this.draw(ready && !far ? 'X   ' + target.label : target.object_name + distance, ready);
     const width = THREE.MathUtils.clamp((this.room ? 0.34 : 0.25) / scale, this.closeup ? 0.14 : 0.35, 1.1);
     this.badge.scale.set(width, width * 144 / 512, 1);
     this.badge.position.z = far ? 0.045 / scale : this.closeup ? 0.155 : this.room ? 0.27 : 0.23;
