@@ -180,6 +180,23 @@ test('the panel, keyboard, and stored routine all bind one sample by target, nev
   assert.deepEqual(calls.map(c=>c.kwargs), [{verb:'release',target:'rack-1',revision:'r1'}]);
 });
 
+test('the first offered point can be the default in the middle of a row', async t => {
+  const {post, controls, calls, model, x} = setup(t);
+  const [left, middle, right] = spots.slice(1, 4);
+  const row = [middle, right, left];
+  post(loaded(row)); controls.arm(true);
+  assert.equal(model.choices.length, 1);
+  assert.equal(model.choice.target, middle.target);
+  assert.deepEqual(sampleGrid(row), [[left, middle, right]]);
+  x({code:'Comma'});
+  assert.equal(model.choice.target, left.target);
+  x({code:'Period'}); x({code:'Period'});
+  assert.equal(model.choice.target, right.target);
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.deepEqual(calls.map(c=>c.kwargs), [{verb:'release',target:right.target,revision:'r1'}]);
+});
+
 test('missing or newly obstructed samples never silently turn into another placement', async t => {
   const {post, controls, calls, model, x} = setup(t);
   post(loaded(spots)); controls.arm(true);

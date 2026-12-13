@@ -67,7 +67,9 @@ export function sampleGrid(points) {
   });
   const sorted = items => [...new Set(items)].sort((a, b) => a - b);
   const rows = sorted(cells.map(c => c.row)), cols = sorted(cells.map(c => c.column));
-  if (rows.length === 1 || points.some(o => Math.abs(o.position[2] - z0) > 0.001)
+  // A single row can start with the preferred point in the middle.
+  // Sort the drawing and keyboard steps spatially, keeping that default.
+  if (points.some(o => Math.abs(o.position[2] - z0) > 0.001)
       || rows.length * cols.length > 2 * points.length) return line;
   const grid = rows.map(() => Array(cols.length).fill(null));
   for (const cell of cells) {
