@@ -297,9 +297,17 @@ test('Detail magnifies a fixed spot and yields to driving, manual zoom and heads
   const wide = target.scale, z = target.center.z;
   view.inspect(true);
   assert.ok(!view.closeup);
-  view.nearby = new THREE.Vector3(1.3,2,0.76);
+  view.nearby = new THREE.Vector3(1.1,2,0);
+  view.stance = true;
   view.inspect(true);
   assert.ok(target.scale > 2 * wide);
+  view.frameDetail();
+  assert.ok(target.center.z < 0.2);
+  view.nearby = new THREE.Vector3(1.3,2,0.76);
+  view.stance = false;
+  view.frameDetail();
+  assert.equal(target.center.x, 1.3);
+  assert.ok(target.center.z > 0.76);
   view.nearby.x = 1.5;
   view.frameDetail();
   assert.equal(target.center.x, 1.3);

@@ -146,7 +146,8 @@ export class ActionView {
       const center = this.nearby.clone();
       center.z += 0.07 * this.room.span;
       const scale = Math.min(4, Math.max(target.scale, 2.45 / this.room.span));
-      this.closeup = {center, scale, prior: target.scale, z: target.center.z, follow: this.layers.follow};
+      this.closeup = {center, scale, prior: target.scale, z: target.center.z, follow: this.layers.follow,
+        stance: this.stance};
       target.scale = scale;
     } else {
       const {scale, prior, center, z} = this.closeup;
@@ -166,6 +167,13 @@ export class ActionView {
         || Math.hypot(closeup.center.x - target.center.x, closeup.center.y - target.center.y) > this.room.span) {
       this.inspect(false);
       return;
+    }
+    // Opening Detail mid-approach initially frames the stance on the floor.
+    // Move to the first workpiece once, then stay still through the grasp.
+    if (closeup.stance && this.nearby && !this.stance) {
+      closeup.center.copy(this.nearby);
+      closeup.center.z += 0.07 * this.room.span;
+      closeup.stance = false;
     }
     target.center.copy(closeup.center);
   }
@@ -361,8 +369,8 @@ export class ActionView {
     anchor.visible = this.outline.visible = false;
     if (this.spots) this.spots.visible = false;
     if (this.room && (!this.canWiden || !model.available || stage.clipping)) this.widen(false);
-    this.nearby = null;
     this.frameDetail();
+    this.nearby = null;
     const clear = () => { if (this.pins.size) this.refreshPins(null, []); };
     if (!model.available || model.inspecting || model.stale) return clear();
     const context = model.context, tf = layers.tf;
@@ -396,7 +404,10 @@ export class ActionView {
     const dx = anchor.position.x - center.x, dy = anchor.position.y - center.y;
     const limit = stage.radius * 0.76 / scale, range = Math.hypot(dx, dy);
     const far = stage.clipping && !stage.lifeSize && range > limit;
-    if (this.room && range < this.room.span) this.nearby = anchor.position;
+    if (this.room && range < this.room.span) {
+      this.nearby = anchor.position;
+      this.stance = !!target.footprint && !target.region && Math.abs(anchor.position.z - this.room.floor) < 0.1 * this.room.span;
+    }
     const visible = this.active && !active && !model.running && !model.pending && this.app.dock.has('context:deck')
       && !this.app.controls.moving && !this.app.controls.aiming;
     if (visible) this.refreshPins(pose, sceneChoices(model.choices, target), center, stage.clipping && !stage.lifeSize ? limit : Infinity);
