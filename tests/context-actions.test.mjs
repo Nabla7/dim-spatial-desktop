@@ -371,3 +371,70 @@ test('C switches the visible camera even before arming and never calls control',
   assert.equal(count, 1);
   assert.deepEqual(calls, []);
 });
+
+
+const resultFor = (id, step, state = 'succeeded') => ({
+  ...menu, context: {...menu.context, state: step.produces},
+  run: {id, state, steps: [step], total: 1, step: 1},
+});
+
+test('a local draft uses only chosen steps with matching completion, including an early result', async t => {
+  let n = 0, ack;
+  const {post, model, controls, calls, x} = setup(t, () => ++n === 1
+    ? new Promise(resolve => { ack = resolve; }) : {ok:true, result:'second'});
+  post(menu); controls.arm(true); x();
+  post(resultFor('first', pick));
+  assert.deepEqual(model.recent, []);
+  ack({ok:true, result:'first'}); await tick();
+  x(); await tick();
+  post(resultFor('second', unload, 'running'));
+  assert.equal(model.recent.length, 1);
+  post(resultFor('second', unload));
+  post(resultFor('second', unload));
+  controls.disarm();
+  assert.deepEqual(model.recent, [{verb:'grasp', target:'crate'}, {verb:'release', target:'shelf'}]);
+  assert.deepEqual(calls.map(c => c.method), ['run_action','run_action']);
+  post(resultFor('neighbor', pick));
+  assert.deepEqual(model.recent, []);
+});
+
+test('a saved routine, a failed step, and an unrelated result cannot become new local choices', async t => {
+  let n = 0;
+  const {post, controls, model, x} = setup(t, () => ({ok:true, result:String(++n)}));
+  post(menu); controls.arm(true);
+  await model.start(pick, 'r1', {id:'saved', steps:[pick]});
+  post(resultFor('1', pick));
+  assert.deepEqual(model.recent, []);
+  x(); await tick(); post(resultFor('2', unload));
+  assert.equal(model.recent.length, 1);
+  x(); await tick(); post(resultFor('3', pick, 'failed'));
+  assert.deepEqual(model.recent, []);
+  x(); await tick(); post(resultFor('4', other));
+  assert.deepEqual(model.recent, []);
+});
+
+test('driving, a telemetry gap and a disconnect interrupt a teachable sequence', async t => {
+  let n = 0;
+  const {app, post, controls, model, x} = setup(t, () => ({ok:true, result:String(++n)}));
+  post(menu); controls.arm(true);
+  x(); await tick(); post(resultFor('1', pick));
+  controls.moving = true; controls.dispatchEvent(new Event('drive')); controls.moving = false;
+  assert.deepEqual(model.recent, []);
+  x(); await tick(); model.received = -Infinity; post(resultFor('2', unload));
+  assert.deepEqual(model.recent, []);
+  x(); await tick(); post(resultFor('3', pick));
+  assert.equal(model.recent.length, 1);
+  app.bus.live = false; app.bus.dispatchEvent(new Event('state'));
+  assert.deepEqual(model.recent, []);
+});
+
+test('repeated single clicks retain only the last 16 confirmed actions', async t => {
+  let n = 0;
+  const {post, controls, model, x} = setup(t, () => ({ok:true, result:String(++n)}));
+  post(menu); controls.arm(true);
+  for (let i=0; i<17; i++) {
+    x(); await tick(); post(resultFor(String(n), i % 2 ? unload : pick));
+  }
+  assert.equal(model.recent.length, 16);
+  assert.equal(model.recent[0].verb, 'release');
+});

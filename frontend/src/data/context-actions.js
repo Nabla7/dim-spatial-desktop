@@ -169,6 +169,8 @@ export class ContextActions extends EventTarget {
     this.providers = []; this.provider = null; this.subscription = null;
     this.menu = null; this.received = -Infinity; this.selected = null;
     this.problem = null; this.error = null; this.pending = null; this.owned = null;
+    this.recent = [];
+    controls.addEventListener('drive', () => { if (controls.moving) this.breakSequence(); });
     this.app.bus.addEventListener?.('state', () => this.listen());
   }
 
@@ -212,6 +214,7 @@ export class ContextActions extends EventTarget {
 
   selectProvider(provider) {
     this.disarm();
+    this.breakSequence();
     this.subscription?.close(); this.subscription = null;
     this.provider = provider; this.menu = this.problem = this.error = this.selected = this.owned = this.pending = null;
     this.listen();
@@ -220,6 +223,7 @@ export class ContextActions extends EventTarget {
   listen() {
     const {bus} = this.app;
     if (!bus.live || !this.provider) {
+      this.breakSequence();
       this.subscription?.close(); this.subscription = null; this.received = -Infinity;
     } else if (!this.subscription) {
       const key = this.provider.port.key, runId = this.runId;
@@ -227,14 +231,21 @@ export class ContextActions extends EventTarget {
         if (key !== this.provider?.port.key || this.runId !== runId || !bus.live) return;
         try {
           const menu = readMenu(msg.data);
+          if (this.stale || this.inspecting || this.controls.xr.ownsInputs) this.breakSequence();
+          if (menu.run?.id !== this.run?.id) {
+            // The first observation can beat the RPC acknowledgement.
+            if (this.pending && !this.pending.seen) this.pending.seen = menu.run?.id;
+            else if (!this.owned || this.owned.id !== menu.run?.id) this.breakSequence();
+            if (this.owned && this.run?.id === this.owned.id) this.owned = null;
+          }
           if (this.context?.revision !== menu.context.revision || this.context?.state !== menu.context.state)
             this.selected = this.error = null;
           const finished = this.running && this.run.id === menu.run?.id && menu.run.state !== 'running';
           this.menu = menu; this.problem = null; this.received = performance.now();
           if (finished && !this.inspecting && ['failed', 'timeout'].includes(this.run.state))
             this.app.toast(this.run.detail || 'Action failed. See Routines for details.', 'warn', 7);
-          if (this.owned && this.run?.id === this.owned && !this.running) this.owned = null;
-        } catch (error) { this.problem = error.message; }
+          this.finishStep();
+        } catch (error) { this.breakSequence(); this.problem = error.message; }
         this.emit();
       });
     }
@@ -271,7 +282,7 @@ export class ContextActions extends EventTarget {
     if (c.estopLatched) return 'Emergency stop latched';
     if (this.stale) return this.problem || (this.menu ? 'Observation expired' : 'Waiting for observations');
     if (this.pending || this.running || this.context.current?.state === 'running') return 'Action in progress';
-    if (this.owned && this.run?.id !== this.owned) return 'Waiting for the accepted action';
+    if (this.owned && this.run?.id !== this.owned.id) return 'Waiting for the accepted action';
     if (!offer) return this.context.detail || 'No action here';
     if (revision !== this.context.revision) return 'Selection expired';
     const current = this.options.find(o => sameStep(o, offer));
@@ -297,21 +308,49 @@ export class ContextActions extends EventTarget {
     } finally { this.emit(); }
   }
 
+  // A local draft contains only operator choices. Motion, timing, revisions
+  // and RPC responses are never replayed. Each action needs its own receipt.
+  breakSequence() {
+    this.recent = [];
+    if (this.pending) this.pending.choice = null;
+    if (this.owned) this.owned.choice = null;
+  }
+
+  finishStep() {
+    const {run, owned} = this;
+    if (!owned || run?.id !== owned.id || this.running) return;
+    this.owned = null;
+    if (run.state !== 'succeeded' || run.steps.length !== 1 || !sameStep(run.steps[0], owned.choice)) {
+      this.breakSequence();
+      return;
+    }
+    const chain = [...this.recent, owned.choice].slice(-16);
+    this.recent = preview(this.context.offers, chain).reason ? [owned.choice] : chain;
+  }
+
   // No replay or retry on reconnect. A disarm before acknowledgement cancels
   // that specific run once its ID arrives. Observers never own someone else's run.
   async start(offer, revision, routine = null) {
     const reason = this.reason(offer, revision);
     if (reason) { this.error = reason; this.emit(); return; }
-    const token = this.pending = {module: this.provider.module.id, runId: this.runId};
+    if (routine) this.breakSequence();
+    const token = this.pending = {module: this.provider.module.id, runId: this.runId,
+      choice: routine ? null : {verb: offer.verb, target: offer.target}};
     this.error = null; this.emit();
     const id = routine
       ? await this.send('run_routine', {routine_id: routine.id, targets: routine.steps.map(s => s.target), revision}, token)
       : await this.send('run_action', {verb: offer.verb, target: offer.target, revision}, token);
-    if (this.pending === token) this.pending = null;
+    if (this.pending === token) {
+      this.pending = null;
+      if (!id || token.seen && token.seen !== id) { this.breakSequence(); token.choice = null; }
+    }
     if (id && token.runId === this.runId) {
       if (token.cancelled || !this.controls.armed || token.module !== this.provider?.module.id) {
         await this.send('cancel_run', {run_id: id}, token);
-      } else if (this.run?.id !== id || this.running) this.owned = id;
+      } else {
+        this.owned = {id, choice: token.choice};
+        this.finishStep();
+      }
     }
     this.emit();
   }
@@ -330,8 +369,9 @@ export class ContextActions extends EventTarget {
   }
 
   disarm() {
+    if (this.pending || this.owned) this.breakSequence();
     if (this.pending) this.pending.cancelled = true;
-    if (this.owned) void this.cancel(this.owned);
+    if (this.owned) void this.cancel(this.owned.id);
     this.owned = null;
   }
 }

@@ -139,7 +139,11 @@ file progress during a cold load.
   shows the intended footprint. Dim amber positions are blocked. Only
   the provider's actual targets are selectable. Confirm with **X**.
 - Open **Routines → Actions** for current measurements, reasons and
-  progress. **Build** checks the step order. Use **Target** to switch
+  progress. **Use last actions** opens an editable draft with up to 16
+  successful choices you made in a row. The steps contain only the verb
+  and target. Driving, losing the connection or changing providers starts
+  a fresh sequence. Give the draft a name and check the steps before saving.
+  **Build** checks the step order. Use **Target** to switch
   destinations or drag the strip to store a particular spot. **Save**
   records a version without moving. In **Saved**, click a name to edit
   a copy. **Run** starts the chosen version with its original targets.

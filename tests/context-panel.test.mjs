@@ -7,7 +7,7 @@ const hook = registerHooks({resolve(specifier, context, next) {
   return next(specifier, context);
 }});
 const {openControl} = await import('../frontend/src/panels/control.js');
-const {watchActions} = await import('../frontend/src/panels/context-actions.js');
+const {openActions, watchActions} = await import('../frontend/src/panels/context-actions.js');
 const {Rect} = await import('../frontend/src/ui/rect.js');
 const THREE = await import('three');
 const {ActionView} = await import('../frontend/src/scene/action-view.js');
@@ -212,6 +212,7 @@ test('deck names the selected spot, scrubs in two dimensions and surfaces a late
   const calls = [], text = [], buttons = new Map(), life = new AbortController();
   const context = {state:'held', revision:'c7', offers:points};
   const model = Object.assign(new EventTarget(), {
+    recent: [],
     available:true, choice:points[0], choices:[points[0]], samples:points, context, reason:() => null,
     choose: (o,r) => calls.push(['choose',o.target,r]), start: (o,r) => calls.push(['start',o.target,r]),
   });
@@ -286,4 +287,54 @@ test('Detail magnifies a fixed spot and yields to driving, manual zoom and heads
   assert.equal(target.center.z, 0);
   assert.equal(target.scale, 0.9);
   assert.ok(!view.closeup && !view.canInspect);
+});
+
+
+test('reviewing recent choices only copies editable steps and Save stays outside the scroller', async () => {
+  const life = new AbortController(), buttons = new Map(), calls = [];
+  const offers = [
+    {verb:'pick',target:'cup',label:'Pick',requires:['empty'],produces:'held'},
+    {verb:'place',target:'tray',label:'Place',requires:['held'],produces:'empty'},
+  ];
+  const recent = offers.map(({verb,target})=>({verb,target}));
+  const model = Object.assign(new EventTarget(), {
+    recent, providers:[{}], provider:{}, choices:[], samples:[], context:{state:'empty',revision:'a',offers},
+    menu:{routines:[]}, save: async (name,steps)=>{calls.push({name,steps});return {id:'123456789',name};},
+  });
+  let panel, chips, input, scrolled;
+  const app = {
+    controls:Object.assign(new EventTarget(), {contextual:model}),
+    dock:Object.assign(new EventTarget(), {has:()=>false,sideHeight:()=>0.6,open:p=>{panel=p;}}),
+    panel: opts=>({...opts,signal:life.signal,invalidate(){}}),toast(){},
+  };
+  const ui = {
+    tone:k=>k, text(){}, heading(){}, chips:(_b,_opts,_tab,cb)=>{chips=cb;},
+    field:(_b,_v,opts)=>{input=opts.onInput;}, scroll:(box,_id,body)=>{scrolled=true;body(box);},
+    button:(_box,label,cb,opts)=>buttons.set(opts.id,{label,cb,scrolled,...opts}),
+  };
+  function draw() { scrolled=false; buttons.clear(); panel.draw(ui,new Rect(0,0,800,860)); }
+  openActions(app);
+  try {
+    draw(); chips('build'); draw();
+    const stale = buttons.get('reuse');
+    model.recent = recent.slice();
+    stale.cb(); draw();
+    assert.ok(buttons.has('reuse'));
+    buttons.get('reuse').cb(); draw();
+    assert.equal(buttons.has('reuse'),false);
+    assert.equal(buttons.get('save').enabled,false);
+    input('Set cup down'); draw();
+    assert.equal(buttons.get('save').scrolled,false);
+    assert.equal(buttons.get('save').enabled,true);
+    assert.equal(calls.length,0);
+    await buttons.get('save').cb(); draw();
+    assert.deepEqual(calls, [{name:'Set cup down', steps:recent}]);
+    assert.notEqual(calls[0].steps, model.recent);
+    assert.equal(buttons.get('save').enabled,false);
+    buttons.get('undo').cb(); draw();
+    assert.equal(model.recent.length,2);
+    assert.equal(buttons.get('save').enabled,true);
+    model.provider={}; draw();
+    assert.equal(buttons.has('save'),false);
+  } finally { life.abort(); }
 });
