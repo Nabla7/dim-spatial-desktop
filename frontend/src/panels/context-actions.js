@@ -162,7 +162,7 @@ function drawProgress(ui, box, model, state) {
   const {run, context, running} = model;
   if (!run) return;
   const lost = run.state === 'succeeded' && ['failed', 'cancelled'].includes(model.receipt?.state);
-  const tone = running ? 'primary' : run.state === 'succeeded' && !lost ? 'ok' : 'warn';
+  const tone = running ? 'primary' : run.state === 'succeeded' && !lost && !model.holdInterrupted ? 'ok' : 'warn';
   const header = box.cutTop(42, 4);
   if (running) ui.button(header.cutRight(119, 8), 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
   else if (run.results?.length) ui.button(header.cutRight(131, 8), 'Results', () => {
@@ -181,7 +181,8 @@ function drawProgress(ui, box, model, state) {
     const label = title(action.verb) + ' · ' + (item?.name || current?.object_name || title(action.target));
     detail(ui, box.cutTop(34, 5), 'Step ' + run.step + ' of ' + run.total + '   /   ' + label, tone, SIZE.sm);
   }
-  const message = lost ? model.receipt.detail : run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
+  const hold = !model.stale && model.possession;
+  const message = hold ? hold.detail : lost ? model.receipt.detail : run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
     ? 'All ' + run.total + ' actions confirmed' : model.cancelReason || run.detail;
   const style = {size: SIZE.xs, family: 'mono', maxLines: 4, lineHeight: 1.3, color: ui.tone(tone === 'warn' ? tone : 'fg')};
   const height = ui.wrap(message, box, {...style, measure: true});
@@ -201,6 +202,16 @@ function drawResults(ui, box, model) {
     detail(ui, row.cutRight(113, 6), status, tone);
     detail(ui, row, (i + 1) + '   ' + title(step.verb) + '   ·   ' + (offer?.object_name || title(step.target)), 'fg', SIZE.sm);
     if (attempted) lineWrap(ui, box, result?.detail || run.detail);
+    const hold = context.possession;
+    if (hold && hold.pickup.id === result?.id) {
+      const elapsed = Math.max(0, hold.observed_at - hold.acquired_at).toFixed(1);
+      const readings = [['grip_n', 'grip', 1, 'N'], ['support_n', 'support', 1, 'N'],
+        ['clearance_m', 'clearance', 1000, 'mm'], ['tilt_deg', 'tilt', 1, '°']]
+        .filter(([key]) => Number.isFinite(hold[key]))
+        .map(([key, name, scale, unit]) => name + ' ' + (hold[key] * scale).toFixed(1) + ' ' + unit);
+      lineWrap(ui, box, 'Hold ' + words(hold.state) + ' · +' + elapsed + ' s · ' + readings.join(' · '),
+        ['lost', 'unconfirmed'].includes(hold.state) ? 'warn' : 'muted');
+    }
   }
   box.cutTop(12);
 }

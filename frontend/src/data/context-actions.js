@@ -134,6 +134,12 @@ export function readMenu(data) {
       || !Array.isArray(menu.routines) || !menu.routines.every(validRoutine)
       || (menu.run && (!menu.run.id || !validSteps(menu.run.steps)))) throw Error('Invalid action menu');
   if (new Set(c.offers.map(o => o.verb + ':' + o.target)).size !== c.offers.length) throw Error('Ambiguous action targets');
+  const possession = c.possession;
+  if (possession != null && (!possession.pickup?.id || !validStep(possession.pickup.action)
+      || possession.pickup.state !== 'succeeded' || typeof possession.detail !== 'string'
+      || !['held', 'released', 'lost', 'unconfirmed'].includes(possession.state)
+      || !Number.isFinite(possession.observed_at) || !Number.isFinite(possession.acquired_at)))
+    throw Error('Invalid hold evidence');
   const results = menu.run?.results;
   if (results != null && (!Array.isArray(results) || results.length > menu.run.step ||
       results.some((r, i) => !r?.id || !sameStep(r.action, menu.run.steps[i]) ||
@@ -241,6 +247,18 @@ export class ContextActions extends EventTarget {
     return result;
   }
 
+  // A pickup receipt is permanent. A hold can end while the operator drives,
+  // long after the pickup run has finished. Bind the two by receipt identity.
+  get possession() {
+    const evidence = this.context?.possession, receipt = this.receipt;
+    return evidence && receipt && evidence.pickup.id === receipt.id &&
+      sameStep(evidence.pickup.action, receipt.action) ? evidence : null;
+  }
+
+  get holdInterrupted() {
+    return ['lost', 'unconfirmed'].includes(this.possession?.state);
+  }
+
   get driving() {
     const c = this.controls;
     return c.moving || c.aiming || Object.values(c.inputs).some(axes => axes.some(Boolean));
@@ -281,7 +299,10 @@ export class ContextActions extends EventTarget {
     if (this.focusId) {
       if (!this.focus) return null;
       const actions = options.filter(o => o.target === this.focusId);
-      return actions.find(o => !o.reason && o.verb === 'pick') || actions.find(o => !o.reason) || actions[0];
+      const pick = actions.find(o => o.verb === 'pick');
+      if (pick && !pick.reason) return pick;
+      const approach = pick?.via && actions.find(o => !o.reason && sameStep(o, pick.via));
+      return approach || actions.find(o => !o.reason) || pick || actions[0];
     }
     // A provider can report many objects outside its working area. Never
     // turn the first rejection into a permanent instruction to the operator.
@@ -346,7 +367,10 @@ export class ContextActions extends EventTarget {
           if (this.context?.revision !== menu.context.revision || this.context?.state !== menu.context.state)
             this.selected = this.error = null;
           const finished = this.running && this.run.id === menu.run?.id && menu.run.state !== 'running';
+          const previousLoss = this.holdInterrupted && this.receipt.id;
           this.menu = menu; this.problem = null; this.received = performance.now();
+          if (this.holdInterrupted && this.receipt.id !== previousLoss && !this.inspecting)
+            this.app.toast(this.possession.detail || 'Hold interrupted. Check the object.', 'warn', 7);
           // A receipt on the menu can precede the HTTP reply. Another
           // operator choosing the same target has a different request ID.
           const token = this.pending;
@@ -438,15 +462,19 @@ export class ContextActions extends EventTarget {
     const {run, owned} = this;
     // A held object can slip after the pickup run has finished.
     const receipt = this.receipt;
-    if (receipt && receipt.id === this.receipts.at(-1) && receipt.state !== 'succeeded')
+    if (this.holdInterrupted || (receipt && receipt.id === this.receipts.at(-1) && receipt.state !== 'succeeded'))
       this.breakSequence();
     if (!owned || run?.id !== owned.id || this.running) return;
     this.owned = null;
-    if (run.state !== 'succeeded' || run.steps.length !== 1 || !sameStep(run.steps[0], owned.choice)
+    if (this.holdInterrupted || run.state !== 'succeeded' || run.steps.length !== 1 || !sameStep(run.steps[0], owned.choice)
         || (run.action_id != null && receipt?.state !== 'succeeded')) {
       this.breakSequence();
       return;
     }
+    // After lining up, keep the same target selected. A new press is
+    // required even when its pickup has just become available.
+    if (owned.choice.verb === 'approach' && this.objects.some(o => o.target === owned.choice.target))
+      this.focusId = owned.choice.target;
     // A one-off action such as recovery can disappear as soon as it
     // succeeds. Only advertise a sequence the provider can still compile.
     const chain = [...this.recent, owned.choice].slice(-16);

@@ -783,3 +783,41 @@ test('driving clears object focus as well as a manually selected action',t=>{
   controls.moving=true;controls.dispatchEvent(new Event('drive'));
   assert.equal(model.focusId,null);
 });
+
+test('a later contact loss keeps the successful pickup and breaks a draft once', async t => {
+  const {post, model, notices, episodes, signal, x, calls} = recording(t);
+  signal('recording');
+  x(); await tick();
+  post(linked('ticket', pick, 'running'));
+  const packet = linked('ticket', pick);
+  const evidence = {pickup: packet.context.current, acquired_at: 21, observed_at: 25,
+    detail: 'Grip below minimum', state: 'unconfirmed'};
+  const show = patch => post({...packet, context: {...packet.context, possession: {...evidence, ...patch}}});
+  show({state: 'held'});
+  assert.equal(model.recent.length, 1);
+  show({pickup: {...evidence.pickup, id: 'a-prior-pickup'}});
+  assert.equal(model.possession, null);
+  assert.deepEqual(notices, []);
+  show({}); show({state: 'lost'}); show({state: 'lost'});
+  assert.equal(model.holdInterrupted, true);
+  assert.deepEqual(notices, ['Grip below minimum']);
+  assert.deepEqual(model.recent, []);
+  assert.equal(model.receipt.state, 'succeeded');
+  assert.equal(episodes.outcomes.at(-1).state, 'succeeded');
+  assert.deepEqual(calls.map(c => c.method), ['run_action']);
+});
+
+test('focused cylinder explains the pickup and follows its approach before an unrelated slide', t => {
+  const {post, model, calls} = setup(t);
+  const object = {target:'can',name:'Can',position:[0,0,1],distance_m:0.6};
+  const slide = action('slide','can','empty','empty');
+  const approach = action('approach','can','empty','empty');
+  const pinch = {...action('pick','can','empty','loaded'),reason:'Line up',via:{verb:'approach',target:'can'}};
+  const show = offers => post({...menu,context:{...menu.context,objects:[object],offers}});
+  show([slide,pinch,approach]);
+  model.focusObject('can','r1');
+  assert.equal(model.choice.verb,'approach');
+  show([{...slide,reason:'Outside strip'},{...pinch,reason:'Palm blocked',via:null}]);
+  assert.equal(model.choice.reason,'Palm blocked');
+  assert.equal(calls.length,0);
+});
