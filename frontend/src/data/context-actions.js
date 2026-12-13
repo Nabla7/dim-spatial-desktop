@@ -182,6 +182,18 @@ export class ContextActions extends EventTarget {
   get options() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
   get choices() { return groupOffers(this.options, this.selected); }
   get samples() { return regionSamples(this.options, this.choice); }
+  // Other things the provider can do with this exact object. A target
+  // name alone can also denote a work area with several different poses.
+  get alternative() {
+    const current = this.choice;
+    if (!current || current.region || this.stale || this.running || this.pending) return null;
+    const here = this.choices.filter(o => !o.region && o.target === current.target
+      && (o === current || !o.reason)
+      && (!o.position || !current.position || Math.hypot(...o.position.map((v, i) => v - current.position[i])) < 0.1));
+    const i = here.indexOf(current);
+    return i >= 0 && here.length > 1 ? here[(i + 1) % here.length] : null;
+  }
+
   get choice() {
     const options = this.choices;
     if (this.selected) return options.find(o => sameStep(o, this.selected)) || this.selected;

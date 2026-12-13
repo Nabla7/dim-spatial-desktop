@@ -64,7 +64,8 @@ function openDeck(app, control, dismiss) {
         () => view.widen(!view.room), {id: 'room-view', size: SIZE.xs, on: !!view.room});
       const points = running || stale ? [] : model.samples;
       const adjusting = points.length > 1 && points.includes(choice);
-      const button = content.cutRight(adjusting ? 184 : 247, 14);
+      const alternative = model.alternative;
+      const button = content.cutRight(adjusting ? 184 : alternative ? 199 : 247, 14);
       if (running) {
         ui.button(button, 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', sub: 'Hold current pose'});
       } else if (!app.controls.armed && !app.dock.has('control')) {
@@ -73,6 +74,11 @@ function openDeck(app, control, dismiss) {
         const label = model.pending ? 'Starting…' : adjusting ? 'Confirm' : choice ? choice.label : 'No action';
         ui.button(button, (ready ? 'X    ' : '') + label, () => model.start(choice, revision),
           {id: choice ? 'act:' + key(choice) + ':' + revision : 'none', enabled: ready, on: ready, size: SIZE.md});
+      }
+      if (alternative) {
+        ui.button(content.cutRight(187, 10), 'Z    ' + alternative.label,
+          () => model.choose(alternative, revision), {id: 'preview:' + key(alternative) + ':' + revision,
+            size: SIZE.sm, sub: 'Switch action'});
       }
       if (!running && (choices.length > 1 || !choices.includes(choice) && choices.length)) {
         const index = choices.indexOf(choice);

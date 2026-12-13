@@ -319,3 +319,41 @@ test('a hole in a patch stops keyboard selection and a blocked depth never moves
   x(); await tick();
   assert.equal(calls.length, 0);
 });
+
+
+test('switching verbs on one object is a preview and requires a separate X', async t => {
+  const {controls, x, model, post, calls} = setup(t);
+  const position = [1,2,0.75];
+  const box = {...pick, position}, tin = {...box, target: 'tin'};
+  const slide = {...box, verb: 'slide', label: 'Slide right'};
+  const offers = [box, tin, {...box, verb:'inspect', reason:'Too far'},
+    {...box, verb:'approach', position:[1, 2.4, 0.75]}, slide];
+  post({...menu, context: {...menu.context, offers}});
+  const z = extra => x({code:'KeyZ', ...extra});
+  z(); controls.arm(true); z({repeat:true}); z({shiftKey:true});
+  assert.equal(model.choice.verb, 'grasp');
+  assert.equal(model.alternative.label, 'Slide right');
+  z();
+  assert.equal(model.choice.target, box.target);
+  assert.equal(model.choice.verb, slide.verb);
+  assert.equal(model.alternative.verb, 'grasp');
+  await tick();
+  assert.equal(calls.length, 0);
+  x(); await tick();
+  assert.deepEqual(calls.map(c=>c.kwargs), [{verb:'slide',target:'crate',revision:'r1'}]);
+});
+
+test('fresh evidence controls which other actions are available at a marker', t => {
+  const {controls, x, model, post} = setup(t);
+  const slide = {...pick, verb:'slide'};
+  const show = offers => post({...menu, context:{...menu.context, offers}});
+  show([pick,slide]); controls.arm(true);
+  x({code:'KeyZ'});
+  show([pick,{...slide,reason:'Obstructed'}]);
+  assert.equal(model.choice.reason, 'Obstructed');
+  x({code:'KeyZ'});
+  assert.equal(model.choice.verb, 'grasp');
+  assert.equal(model.alternative, null);
+  show([pick,slide]); model.received = -Infinity;
+  assert.equal(model.alternative, null);
+});

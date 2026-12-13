@@ -340,6 +340,11 @@ export class Controls extends EventTarget {
         void this.contextual.start(this.contextual.choice, this.contextual.context.revision);
         return;
       }
+      if (code === 'KeyZ' && !event.shiftKey && !this.xr.ownsInputs && this.contextual.alternative) {
+        event.preventDefault();
+        this.contextual.choose(this.contextual.alternative);
+        return;
+      }
       if ((code === 'Comma' || code === 'Period') && this.contextual.samples.length > 1) {
         event.preventDefault();
         this.contextual.nudge(code === 'Comma' ? -1 : 1, event.shiftKey);

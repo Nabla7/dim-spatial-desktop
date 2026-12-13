@@ -128,6 +128,9 @@ the tabletop. The Layers panel shows file progress during a cold load.
 
 - Open **Control** and arm. Stop driving before interacting. Use **[**
   and **]** to cycle actions, then **X** or the action button to start.
+  If a marker offers several actions, press **Z** or click **Switch
+  action** to preview another one on the same object. For example, you
+  can switch between sliding a tin and picking it up. Confirm with **X**.
 - For a choice with several locations, click a dot in the scene, drag
   the strip, or tap **,** and **.** to change the preview. The outline
   shows the intended footprint. Dim amber positions are blocked. Only
