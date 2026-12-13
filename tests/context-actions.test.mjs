@@ -835,3 +835,39 @@ test('a stopped placement shows only its own hold readings and preserves the ear
   assert.equal(model.receipt.state,'cancelled');
   assert.deepEqual(notices,['Tin tipped past 8°']);
 });
+
+test('a changing placement cannot turn X into an unrequested walk', async t => {
+  const {controls, model, post, x, calls} = setup(t);
+  const walk = action('navigate', 'bench', 'loaded', 'there');
+  const bench = {target: 'bench', name: 'Bench', position: [1,2,1], distance_m: 2};
+  const publish = place => post({...menu, context: {...menu.context, state: 'loaded', objects: [bench], offers: [walk, place]}});
+  publish(unload);
+  controls.arm(true);
+  assert.equal(model.choice.target, 'shelf');
+  publish({...unload, reason: 'Waiting for support'});
+  assert.notEqual(model.choice?.verb, 'navigate');
+  model.focusObject('bench', 'r1');
+  assert.notEqual(model.choice?.verb, 'navigate');
+  x(); await tick();
+  assert.equal(calls.length, 0);
+  model.choose(walk, 'r1');
+  assert.equal(model.choice.target, 'bench');
+  x(); await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kwargs.verb, 'navigate');
+});
+
+test('direct pickup skips a redundant approach on the controls and keeps it available to recipes', t => {
+  const {post, model, calls} = setup(t);
+  const approach = action('approach','can','empty','empty');
+  const other = action('approach','jar','empty','empty');
+  const pick = {...action('pick','can','empty','loaded'),via:{verb:'approach',target:'can'}};
+  const publish = reason => post({...menu,context:{...menu.context,offers:[approach,{...pick,reason},other]}});
+  publish(null);
+  assert.equal(model.choice.verb,'pick');
+  assert.deepEqual(model.choices.map(o=>o.target),['can','jar']);
+  assert.equal(model.options[0].verb,'approach');
+  publish('Line up first');
+  assert.equal(model.choice.verb,'approach');
+  assert.equal(calls.length,0);
+});

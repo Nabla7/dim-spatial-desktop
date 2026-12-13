@@ -281,7 +281,14 @@ export class ContextActions extends EventTarget {
   get options() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
   get objects() { return this.context?.objects ?? []; }
   get focus() { return this.objects.find(obj => obj.target === this.focusId); }
-  get choices() { return groupOffers(this.options, this.selected); }
+  get choices() {
+    // A repeat may need to approach the same object from a different
+    // starting state. Keep that step in the recipe, off the manual
+    // controls when this exact pickup is already in reach.
+    const options = this.options;
+    const direct = options.filter(o => !o.reason && o.verb === 'pick' && o.via?.verb === 'approach');
+    return groupOffers(options.filter(o => o.verb !== 'approach' || !direct.some(p => sameStep(p.via, o))), this.selected);
+  }
   get samples() { return regionSamples(this.options, this.choice); }
   // Other things the provider can do with this exact object. A target
   // name alone can also denote a work area with several different poses.
@@ -300,7 +307,7 @@ export class ContextActions extends EventTarget {
     if (this.selected) return options.find(o => sameStep(o, this.selected)) || this.selected;
     if (this.focusId) {
       if (!this.focus) return null;
-      const actions = options.filter(o => o.target === this.focusId);
+      const actions = options.filter(o => o.target === this.focusId && o.verb !== 'navigate');
       const pick = actions.find(o => o.verb === 'pick');
       if (pick && !pick.reason) return pick;
       const approach = pick?.via && actions.find(o => !o.reason && sameStep(o, pick.via));
@@ -308,10 +315,12 @@ export class ContextActions extends EventTarget {
     }
     // A provider can report many objects outside its working area. Never
     // turn the first rejection into a permanent instruction to the operator.
-    const first = options.find(o => !o.reason);
+    // A transiently blocked placement must never turn the same X press
+    // into a trip across the room. Travel needs an explicit selection.
+    const first = options.find(o => !o.reason && o.verb !== 'navigate');
     if (first && this.objects.some(obj => obj.target === first.target))
       return options.find(o => !o.reason && o.target === first.target && o.verb === 'pick') || first;
-    return first || (this.objects.length ? null : options[0]);
+    return first || (this.objects.length ? null : options.find(o => o.verb !== 'navigate'));
   }
 
   focusObject(target, revision) {

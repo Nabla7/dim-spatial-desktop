@@ -106,3 +106,72 @@ test('results must match the resolved step and cannot claim a pending action',()
   menu.run.results=[step];menu.run.step=0;
   assert.throws(()=>readMenu(JSON.stringify(menu)),/step results/);
 });
+
+function crossing() {
+  const objects = pair.map(o => ({...o, destinations: {...o.destinations, bench: o.target + '_bench'}}));
+  return {state: 'ready', revision: '2', objects, offers: objects.flatMap(({target, destinations}) => {
+    const load = 'holding_' + target, reached = load + '_there';
+    return [
+      {...offer('approach', target, 'ready', 'ready'), requires: ['ready', 'across']},
+      {...offer('pick', target, 'ready', load), via: make('approach', target)},
+      offer('navigate', destinations.bench, load, reached),
+      {...offer('place', destinations.bench, reached, 'across'), via: make('navigate', destinations.bench)},
+    ];
+  })};
+}
+
+test('repeating a pickup across the room includes every visit and crossing in the draft', () => {
+  const scene = crossing(), draft = {for_each: 'on_mat', steps: []};
+  const option = verb => draftPlan(scene, draft).next.find(g => g.verb === verb).options[0];
+  const visit = option('pick');
+  assert.equal(visit.via.verb, 'approach');
+  assert.deepEqual(visit.steps, [make('approach', 'item'), make('pick', 'item')]);
+  draft.steps.push(...visit.steps);
+  const delivery = option('place');
+  assert.equal(delivery.via.verb, 'navigate');
+  assert.deepEqual(delivery.steps, [make('navigate', 'bench'), make('place', 'bench')]);
+  draft.steps.push(...delivery.steps);
+  const full = draftPlan(scene, draft);
+  assert.equal(full.reason, null);
+  assert.deepEqual(full.resolved, scene.objects.flatMap(({target, destinations}) => [
+    make('approach', target), make('pick', target),
+    make('navigate', destinations.bench), make('place', destinations.bench),
+  ]));
+  assert.deepEqual(repeatExample(scene, full.resolved.slice(0,4)).steps, draft.steps);
+  // A concrete, already reachable object still needs just one click.
+  const first = draftPlan(scene, {steps: []}).next.find(g => g.verb === 'pick');
+  assert.deepEqual(first.options[0].steps, [make('pick','brass')]);
+});
+
+test('one object cannot supply the route for a different object', () => {
+  for (const route of [null, make('navigate', 'brass_bench'), make('carry', 'steel_bench')]) {
+    const scene = crossing();
+    scene.offers.at(-1).via = route;
+    const plan = draftPlan(scene, {for_each: 'on_mat', steps: [make('approach','item'), make('pick','item')]});
+    assert.ok(!plan.next.some(g => g.verb === 'place'));
+    assert.ok(plan.next.some(g => g.verb === 'navigate'));
+  }
+});
+
+test('repeating an in-reach example previews its return visit and never edits the example', () => {
+  const scene = crossing();
+  const steps = [make('pick', 'steel'), make('navigate', 'steel_bench'), make('place', 'steel_bench')];
+  const loop = repeatExample(scene, steps);
+  assert.deepEqual(loop.visit, make('approach', 'item'));
+  assert.deepEqual(loop.steps, [loop.visit, make('pick', 'item'), make('navigate', 'bench'), make('place', 'bench')]);
+  assert.equal(steps.length, 3);
+  assert.equal(draftPlan(scene, loop).resolved.length, 8);
+  assert.equal(repeatExample(scene, steps.slice(0, 1)), null);
+  scene.offers.find(o => o.verb === 'pick' && o.target === 'steel').via = null;
+  assert.equal(repeatExample(scene, steps), null);
+});
+
+test('a repeated visit must connect on every object and fit the review limit', () => {
+  const scene = crossing();
+  const steps = [make('pick', 'brass'), make('navigate', 'brass_bench'), make('place', 'brass_bench')];
+  const other = scene.offers.find(o => o.verb === 'approach' && o.target === 'steel');
+  other.requires = ['ready'];
+  assert.equal(repeatExample(scene, steps), null);
+  other.requires.push('across');
+  assert.equal(repeatExample(scene, [...steps, make('approach','brass'), ...steps, make('approach','brass'), ...steps]), null);
+});

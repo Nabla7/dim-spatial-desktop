@@ -41,7 +41,17 @@ export function repeatExample(context, steps) {
   }
   const draft = {for_each: object.collection, steps: body};
   const plan = draftPlan(context, draft);
-  return !plan.reason && plan.items.length > 1 ? {...draft, items: plan.items} : null;
+  if (plan.items.length < 2) return null;
+  if (!plan.reason) return {...draft, items: plan.items};
+  // One reachable item may not need a visit. If its destination leaves
+  // the next item out of reach, offer the group's explicit visit in the
+  // Repeat preview. Revalidate every binding, including the last item.
+  const first = plan.chain[0], end = plan.chain.at(-1)?.produces;
+  if (!first?.via || !end || first.requires.includes(end)) return null;
+  const visit = plan.offers.find(o => sameStep(o, first.via));
+  if (!visit?.requires.includes(end) || !first.requires.includes(visit.produces)) return null;
+  const loop = {...draft, steps: [step(visit), ...body]};
+  return draftPlan(context, loop).reason ? null : {...loop, items: plan.items, visit: step(visit)};
 }
 
 export function objectOptions(plan, verb) {
@@ -51,11 +61,20 @@ export function objectOptions(plan, verb) {
 // Project the currently advertised actions onto one item, retaining only
 // roles which have the same meaning for every member of this collection.
 function sharedOffers(offers, items) {
-  const keys = new Set(offers.map(key)), result = [];
+  const byKey = new Map(offers.map(o => [key(o), o])), result = [];
+  const bindings = items.map(roles);
   for (const offer of offers) {
-    for (const [role, target] of Object.entries(roles(items[0]))) {
-      if (target !== offer.target || !items.every(obj => keys.has(offer.verb + ':' + roles(obj)[role]))) continue;
-      result.push({...offer, target: role, object_name: title(role), region: null, via: null});
+    for (const [role, target] of Object.entries(bindings[0])) {
+      if (target !== offer.target) continue;
+      const matches = bindings.map(b => b[role] && byKey.get(offer.verb + ':' + b[role]));
+      if (matches.some(o => !o)) continue;
+      // Preserve an explicit route only if each item declares the same
+      // prerequisite relative to itself. Never reuse item one's destination.
+      const via = offer.via;
+      const routes = via ? Object.keys(bindings[0]).filter(k =>
+        matches.every((o, i) => o.via?.verb === via.verb && o.via.target === bindings[i][k] && byKey.has(key(o.via)))) : [];
+      result.push({...offer, target: role, object_name: title(role), region: null,
+        via: routes.length === 1 ? {verb: via.verb, target: routes[0]} : null});
     }
   }
   return result;
@@ -64,13 +83,16 @@ function sharedOffers(offers, items) {
 // Each button represents one verb. The second choice is its argument.
 // The provider can explicitly offer a route to a destination. Show that
 // prerequisite in the preview and insert it as a separate reviewable step.
-function skills(offers, previous, capacity) {
+function skills(offers, previous, capacity, loopEntry) {
   if (!capacity) return [];
   const available = o => o.requires.includes(previous);
   const groups = new Map();
   for (const offer of groupOffers(offers)) {
-    const via = !available(offer) && capacity > 1 && offer.via &&
-      offers.find(o => sameStep(o, offer.via) && available(o) && offer.requires.includes(o.produces));
+    // A repeat may start the next item somewhere else. Include the
+    // advertised visit when it also covers that different starting state.
+    const via = capacity > 1 && offer.via && offers.find(o =>
+      sameStep(o, offer.via) && available(o) && offer.requires.includes(o.produces) &&
+      (!available(offer) || (loopEntry && o.requires.some(state => !offer.requires.includes(state)))));
     if (!available(offer) && !via) continue;
     const options = groups.get(offer.verb) || [];
     options.push({offer, steps: via ? [step(via), step(offer)] : [step(offer)], via: via || null});
@@ -94,7 +116,7 @@ export function draftPlan(context, draft) {
     : group && resolved.some(o => !o.target) ? 'A destination is missing for one of the objects'
     : body.reason || (!incomplete && preview(context.offers, resolved).reason);
   const capacity = Math.floor((16 - count) / (items.length || 1));
-  const next = issue ? [] : skills(offers, last?.produces || context.state, capacity);
+  const next = issue ? [] : skills(offers, last?.produces || context.state, capacity, group && !first);
   return {offers, chain, items, resolved, next, reason: issue || (incomplete ? 'Finish each item before repeating' : null)};
 }
 

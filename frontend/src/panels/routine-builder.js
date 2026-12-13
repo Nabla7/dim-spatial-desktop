@@ -199,9 +199,11 @@ export function drawBuilder(ui, box, model, draft, samples) {
   }
   const loop = !draft.for_each && !picked && repeatExample(model.context, steps);
   if (loop) {
+    const sub = loop.visit ? 'Adds ' + title(loop.visit.verb) + ' before each item'
+      : loop.items.map(o => o.name).join('  ·  ');
     ui.button(box.cutTop(64, 10), 'Repeat for each  ·  ' + title(loop.for_each),
       () => replace(draft, loop.steps, null, loop.for_each), {id: 'repeat:' + loop.for_each,
-        sub: loop.items.map(o => o.name).join('  ·  '), icon: 'refresh', align: 'left', tone: 'alt', size: SIZE.sm, enabled: !draft.saving});
+        sub, icon: 'refresh', align: 'left', tone: 'alt', size: SIZE.sm, enabled: !draft.saving});
   }
   if (picked) {
     const bar = box.cutTop(45, 10);

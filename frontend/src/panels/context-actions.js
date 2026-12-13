@@ -12,6 +12,29 @@ const distance = offer => Number.isFinite(offer?.distance_m) ? offer.distance_m.
 const detail = (ui, box, message, tone = 'muted', size = SIZE.xs) =>
   ui.text(message || '', box.x, box.cy, {size, family: 'mono', color: ui.tone(tone), max: box.w});
 
+// The action can disappear from the live menu during execution. Preserve
+// human names for the object and its destination when showing that step.
+function describe(context, step) {
+  if (!step) return '';
+  const offer = context.offers.find(o => sameStep(o, step));
+  const objects = context.objects || [];
+  const name = offer?.object_name || objects.find(o => o.target === step.target)?.name;
+  if (name) return (offer?.label || title(step.verb)) + ' · ' + name;
+  for (const object of objects) {
+    for (const [role, target] of Object.entries(object.destinations || {})) {
+      if (target === step.target) return title(step.verb) + ' · ' + object.name + ' → ' + title(role);
+    }
+  }
+  return title(step.verb) + ' · ' + step.target.split('/').map(title).join(' → ');
+}
+
+// A lift receipt and a later transport can both have current grip readings.
+// Prefer the active controller's step while it is making progress.
+function progress(model) {
+  if (model.stale) return 'Waiting for an update';
+  return model.receipt?.detail || words(model.run.detail);
+}
+
 function observe(app, panel) {
   const update = () => panel.invalidate(), opts = {signal: panel.signal};
   for (const owner of [app.controls, app.controls.contextual, app.dock]) owner.addEventListener('change', update, opts);
@@ -55,10 +78,9 @@ function openDeck(app) {
       if (running) {
         ui.button(content.cutRight(122, 12), 'Cancel', () => model.cancel(run.id),
           {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
-        const action = context.offers.find(o => sameStep(o, run.steps[run.step - 1]));
-        const current = [action?.label || run.name, action?.object_name].filter(Boolean).join(' · ');
+        const current = describe(context, run.steps[run.step - 1]) || run.name;
         detail(ui, content.cutTop(36), (run.step || 1) + ' / ' + run.total + '    ' + current, 'primary', SIZE.md);
-        detail(ui, content, stale ? 'Waiting for an update' : words(run.detail), stale ? 'warn' : 'fg', SIZE.sm);
+        detail(ui, content, progress(model), stale ? 'warn' : 'fg', SIZE.sm);
         return;
       }
       const failure = context?.current;
@@ -138,6 +160,15 @@ export function drawActionControls(app, ui, box) {
     const focus = model.focus;
     const message = model.error || model.problem || (focus && [focus.name, focus.hint].filter(Boolean).join(' · '));
     if (model.focusId) ui.button(box.cutRight(50, 8), '', () => model.focusObject(null, revision), {id: 'clear-focus', icon: 'close'});
+    // No implicit dispatch when the nearby surface goes out of reach.
+    // Preview the trip here, with exactly the same separate X as a marker.
+    const trips = model.choices?.filter(o => o.verb === 'navigate' && !o.reason);
+    if (!message && !model.stale && !model.pending && trips?.length === 1) {
+      const trip = trips[0];
+      ui.button(box, 'Select destination', () => model.choose(trip, revision),
+        {id: 'preview:' + key(trip) + ':' + revision, size: SIZE.sm, align: 'left', sub: trip.object_name});
+      return;
+    }
     const unavailable = !model.stale && context.offers.length && context.offers.every(o => o.reason);
     ui.wrap(message || (unavailable && context.detail) || 'Select a marked object to see its actions.', box, {size: SIZE.sm, maxLines: 2});
     return;
@@ -178,16 +209,18 @@ function drawProgress(ui, box, model, state) {
     ui.ctx.fillStyle = ui.tone(done ? 'ok' : i === run.step - 1 ? tone : 'muted', i < run.step ? 1 : 0.22);
     ui.ctx.fillRect(part.x, part.y, part.w, part.h);
   });
-  const current = context.offers.find(o => sameStep(o, run.steps[run.step - 1]));
   const action = run.steps[run.step - 1];
   if (action && run.state !== 'succeeded') {
-    const item = context.objects?.find(o => o.target === action.target);
-    const label = title(action.verb) + ' · ' + (item?.name || current?.object_name || title(action.target));
+    const label = describe(context, action);
     detail(ui, box.cutTop(34, 5), 'Step ' + run.step + ' of ' + run.total + '   /   ' + label, tone, SIZE.sm);
   }
   const hold = !model.stale && model.possession;
-  const message = hold ? hold.detail : lost ? model.receipt.detail : run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
-    ? 'All ' + run.total + ' actions confirmed' : model.cancelReason || run.detail;
+  const complete = run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total;
+  let message = model.cancelReason || run.detail;
+  if (lost) message = model.receipt.detail;
+  else if (running) message = model.holdInterrupted && hold ? hold.detail : progress(model);
+  else if (interrupted || (hold && run.total === 1 && run.state === 'succeeded')) message = hold.detail;
+  else if (complete) message = 'All ' + run.total + ' actions confirmed';
   const style = {size: SIZE.xs, family: 'mono', maxLines: 4, lineHeight: 1.3, color: ui.tone(tone === 'warn' ? tone : 'fg')};
   const height = ui.wrap(message, box, {...style, measure: true});
   ui.wrap(message, box.cutTop(height, 12), style);
@@ -197,14 +230,13 @@ function drawResults(ui, box, model) {
   const {run, context} = model;
   ui.heading(box.cutTop(37, 8), 'Step results', run.results.length + ' / ' + run.total);
   for (const [i, step] of run.steps.entries()) {
-    const offer = context.offers.find(o => sameStep(o, step));
     const result = run.state === 'succeeded' && i === run.step - 1 && model.receipt
       ? model.receipt : run.results[i];
     const attempted = i < run.step, row = box.cutTop(38, 4);
     const status = result?.state === 'succeeded' ? 'Confirmed' : attempted ? 'Stopped' : 'Not run';
     const tone = result?.state === 'succeeded' ? 'ok' : attempted ? 'warn' : 'muted';
     detail(ui, row.cutRight(113, 6), status, tone);
-    detail(ui, row, (i + 1) + '   ' + title(step.verb) + '   ·   ' + (offer?.object_name || title(step.target)), 'fg', SIZE.sm);
+    detail(ui, row, (i + 1) + '   ' + describe(context, step), 'fg', SIZE.sm);
     if (attempted) lineWrap(ui, box, result?.detail || run.detail);
     const hold = context.possession;
     if (hold && result && (hold.observed_action_id ?? hold.pickup.id) === result.id) {
@@ -228,10 +260,10 @@ function drawNearby(ui, box, model, state, addToFlow) {
   if (model.running) {
     ui.heading(box.cutTop(37, 10), 'In progress', run.step + ' / ' + run.total);
     for (const [i, action] of run.steps.entries()) {
-      const offer = context.offers.find(item => sameStep(item, action)), active = i === run.step - 1;
+      const active = i === run.step - 1;
       const row = box.cutTop(49, 5);
       detail(ui, row.cutLeft(46, 8), String(i + 1).padStart(2, '0'), active ? 'primary' : 'muted');
-      detail(ui, row, title(action.verb) + '   ·   ' + (offer?.object_name || title(action.target)),
+      detail(ui, row, describe(context, action),
         active ? 'primary' : i < run.step - 1 ? 'ok' : 'muted', SIZE.sm);
     }
     return;

@@ -7,7 +7,7 @@ const hook = registerHooks({resolve(specifier, context, next) {
   return next(specifier, context);
 }});
 const {openControl} = await import('../frontend/src/panels/control.js');
-const {openActions, watchActions} = await import('../frontend/src/panels/context-actions.js');
+const {openActions, watchActions, drawActionControls} = await import('../frontend/src/panels/context-actions.js');
 const {cameraScreens} = await import('../frontend/src/panels/screen.js');
 const {Rect} = await import('../frontend/src/ui/rect.js');
 const THREE = await import('three');
@@ -580,4 +580,42 @@ test('a later bilateral loss stays visible alongside the confirmed pickup', t =>
   tap('results:lift');
   assert.ok(labels.includes('Confirmed') && labels.includes('Lift verified'));
   assert.ok(labels.some(label => label.includes('Both hands') && label.includes('weaker grip 0.0 N')));
+});
+
+test('a held object keeps the live trip and destination visible after the pickup offer retires', t => {
+  const {draw, model, labels} = routinePanel(t);
+  const steps = [{verb:'pick',target:'cup'}, {verb:'navigate',target:'cup_tray'}, {verb:'place',target:'cup_tray'}];
+  model.run = {name:'Unload',state:'running',step:2,total:3,steps,detail:'turn'};
+  model.running = true;
+  model.receipt = {detail:'Turning toward the tray'};
+  model.possession = {state:'held',detail:'Cup held'};
+  draw();
+  assert.ok(labels.includes('Turning toward the tray'));
+  assert.ok(labels.some(label => label.includes('Step 2 of 3') && label.includes('cup → Tray')));
+  assert.ok(!labels.some(label => label.includes('cup_tray')));
+  model.holdInterrupted = true;
+  model.possession = {state:'lost',detail:'Cup dropped'};
+  draw();
+  assert.ok(labels.includes('Cup dropped') && !labels.includes('Turning toward the tray'));
+});
+
+test('the compact destination button selects a trip without starting it', () => {
+  const choices = [{verb:'navigate',label:'Walk to',object_name:'Bench',target:'bench'}];
+  const calls = [], buttons = new Map();
+  const contextual = {choices,reason:()=>null,context:{revision:'a',offers:choices},
+    choose:(o,r)=>calls.push(['choose',o,r]),start:()=>calls.push(['start'])};
+  const draw = () => {
+    buttons.clear();
+    drawActionControls({controls:{contextual},dock:{has:()=>false}}, {
+      button:(box,label,cb,options)=>buttons.set(options.id,{cb,label,...options}), wrap(){}
+    },new Rect(0,0,500,165));
+  };
+  draw();
+  const button = buttons.get('preview:navigate:bench:a');
+  assert.equal(button.sub,'Bench');
+  button.cb();
+  assert.deepEqual(calls,[['choose',choices[0],'a']]);
+  contextual.stale=true;
+  draw();
+  assert.ok(!buttons.has('preview:navigate:bench:a'));
 });
