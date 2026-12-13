@@ -380,3 +380,33 @@ test('reviewing recent choices only copies editable steps and Save stays outside
     assert.equal(buttons.has('save'),false);
   } finally { life.abort(); }
 });
+
+
+test('Map opens on the surroundings and remembers a different zoom from the task table', () => {
+  const view = Object.create(ActionView.prototype);
+  const target = {scale: 0.4, yaw: 0};
+  const stage = {target, radius:0.5};
+  const cloud = {kind:'cloud',key:'map',visible:false,setVisible(value) { this.visible = value; }};
+  const size = new THREE.Box3(new THREE.Vector3(-0.2, -0.3, 0), new THREE.Vector3(0.2, 0.3, 1.5));
+  const layers = {framed:true, choices:{}, saveChoices() {}, emit() {}, list:()=>[cloud],get:()=>cloud,
+    robotModel:()=>({bounds:()=>size}), follow:'base'};
+  const model = {available: true, emit() {}};
+  Object.assign(view, {model, layers, app:{stage,blueprint:{name:'room'},xr:{}}, available:true, active:true,
+    saved:new Map([[cloud,true]]), yaw:0, viewScale:{map:0.31,focus:0.4}});
+  view.toggle();
+  assert.equal(cloud.visible,true);
+  assert.equal(target.scale,0.5/4.5);
+  target.scale=0.16;
+  view.toggle();
+  assert.equal(cloud.visible,false);
+  assert.equal(target.scale,0.4);
+  target.scale=0.46;
+  view.toggle();
+  assert.equal(target.scale,0.16);
+  view.toggle();
+  assert.equal(target.scale,0.46);
+  view.app.xr.presenting = true;
+  target.scale=0.6;
+  view.toggle();
+  assert.equal(target.scale,0.6);
+});

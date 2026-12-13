@@ -61,6 +61,7 @@ export class ActionView {
     if (this.runId === blueprint.runId) return;
     if (this.active) this.set(false);
     this.runId = blueprint.runId;
+    this.mapZoom = this.taskZoom = null;
     this.available = this.model.available && blueprint.modules.some(m => m.streams.some(s =>
       s.direction === 'out' && s.type === 'tf2_msgs.TFMessage' && s.name === 'scene_object_poses'));
     if (!this.available) return;
@@ -72,7 +73,29 @@ export class ActionView {
 
   toggle() {
     if (!this.available) return;
-    this.set(!this.active);
+    // Table and Map can both follow the robot, but only Map needs space
+    // for the aisle and walls. Keep independent zoom choices for this run.
+    const {stage, xr} = this.app;
+    const desktop = this.layers.framed && !this.model.inspecting && !stage.lifeSize && !xr?.presenting && !xr?.native;
+    if (this.active && desktop) {
+      this.widen(false);
+      const focus = stage.target.scale;
+      this.set(false);
+      if (this.layers.list().some(layer => layer.visible && ['cloud', 'grid'].includes(layer.kind))) {
+        this.taskZoom = focus;
+        const size = this.layers.robotModel()?.bounds?.()?.getSize(new THREE.Vector3());
+        const radius = size ? 3 * Math.max(1, size.x, size.y, size.z) : 0;
+        if (this.mapZoom) stage.target.scale = this.mapZoom;
+        else if (Number.isFinite(radius) && radius > 0) stage.target.scale = Math.min(stage.target.scale, stage.radius / radius);
+      }
+    } else {
+      if (desktop) this.mapZoom = stage.target.scale;
+      this.set(!this.active);
+      if (desktop && this.taskZoom) {
+        stage.target.scale = this.taskZoom;
+        this.viewScale = {map: this.mapZoom, focus: this.taskZoom};
+      }
+    }
     this.layers.choices[this.app.blueprint.name + '|@task'] = this.active;
     this.layers.saveChoices();
   }
