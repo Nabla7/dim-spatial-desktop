@@ -130,6 +130,12 @@ with the controls disarmed.
   **C** or **Detail** for a close view. Drive or press **C** again to
   go wide. **Table** restores the tabletop and **Map** restores your
   layers. An edge arrow shows a destination outside the view.
+- **Layers → Room motion** defaults to **Smooth**. The model draws
+  between received poses with a 32 ms display delay. A gap or a large
+  jump breaks interpolation. Choose **Latest** to compare poses with
+  sensor overlays. Table, Detail and XR start on Latest and share a
+  separate **Model motion** preference. Neither setting changes the
+  control or recording path.
 - To act, stop driving and arm in **Control**. **Z** previews another
   action on the same object. **[** and **]** cycle choices. **X** or
   the action button confirms. If you point at a different object, the

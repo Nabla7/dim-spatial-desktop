@@ -425,9 +425,11 @@ export class RobotLayer extends Layer {
 
   update(now) {
     this.uniforms.time.value = now / 1000;
+    const delay = this.layers.modelDelay;
     for (const [link, group] of this.links) {
       if (!link) { group.visible = true; continue; }
-      const pose = this.tf.knows(link) ? this.tf.lookup(link) : null;
+      const pose = !this.tf.knows(link) ? null
+        : delay ? this.tf.modelPose(link, now - delay) : this.tf.lookup(link);
       group.visible = !!pose;
       if (pose) { group.matrix.copy(pose); group.matrixWorldNeedsUpdate = true; }
     }

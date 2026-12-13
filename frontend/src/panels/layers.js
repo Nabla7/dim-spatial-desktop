@@ -22,6 +22,14 @@ export function openLayers(app) {
       const actions = content.cutTop(42, 10).cols(2, 10);
       ui.button(actions[0], 'FIT TO TABLE', () => { layers.frameAll(); }, {id: 'fit', icon: 'scale', size: SIZE.sm});
       ui.button(actions[1], layers.follow ? 'FOLLOWING ROBOT' : 'FOLLOW ROBOT', () => layers.setFollow(!layers.follow), {id: 'follow', icon: 'robot', size: SIZE.sm, on: !!layers.follow, enabled: !!layers.robotRoot()});
+      if (all.some(layer => layer.kind === 'robot' && layer.visible)) {
+        const row = content.cutTop(52, 8), delay = layers.modelDelay;
+        const buttons = row.cutRight(Math.min(row.w * 0.53, 294)).inset(0, 5);
+        ui.text(layers.roomView ? 'Room motion' : 'Model motion', row.x, row.y + 14, {size: SIZE.sm, color: ui.tone('fg'), max: row.w - 8});
+        ui.text(delay ? delay + ' ms display delay' : 'Latest transforms', row.x, row.y + 37, {size: SIZE.xs, color: ui.tone('muted'), max: row.w - 8});
+        ui.chips(buttons, [['latest', 'LATEST'], ['smooth', 'SMOOTH']], delay ? 'smooth' : 'latest',
+          key => layers.setSmoothModels(key === 'smooth'), {id: 'motion', size: SIZE.xs});
+      }
       ui.scroll(content, 'list', inner => {
         let y = inner.y;
         for (const [kind, title] of GROUPS) {

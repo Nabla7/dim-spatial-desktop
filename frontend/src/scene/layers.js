@@ -2,7 +2,7 @@
 // message type has a drawing here; nothing is keyed to a robot or a module name. A layer subscribes
 // only while it is shown, so a hidden camera or cloud costs no bandwidth.
 import * as THREE from 'three';
-import {TfTree} from './tf.js';
+import {MODEL_DELAY_MS, TfTree} from './tf.js';
 import {modelRequest, rootModel} from '../data/hardware-models.js';
 import {Feeds} from './feeds.js';
 import {CloudLayer} from './viz/cloud.js';
@@ -27,7 +27,10 @@ export class Layers extends EventTarget {
     this.root = new THREE.Group(); this.root.name = 'layers'; this.stage.world.add(this.root);
     this.choices = this.loadChoices();
     app.blueprint.addEventListener('modules', () => this.sync());
-    app.bus.addEventListener('state', () => { if (app.bus.live) this.sync(); });
+    app.bus.addEventListener('state', () => {
+      this.tf.resetHistory();
+      if (app.bus.live) this.sync();
+    });
   }
 
   loadChoices() { try { return JSON.parse(localStorage.getItem('spatial.layers') || '{}'); } catch { return {}; } }
@@ -36,6 +39,19 @@ export class Layers extends EventTarget {
   get(key) { return this.layers.get(key) || null; }
   list() { return [...this.layers.values()]; }
   emit() { this.dispatchEvent(new Event('change')); }
+
+  // Room is for following motion. Elsewhere start with the latest transform
+  // so that the model and inspection overlays agree. Remember each view.
+  get roomView() {
+    const view = this.app.actionView;
+    return !!(view?.room && !view.closeup && !this.app.xr?.presenting);
+  }
+  get motionKey() { return this.app.blueprint.name + (this.roomView ? '|@roomMotion' : '|@modelMotion'); }
+  get modelDelay() { return (this.choices[this.motionKey] ?? this.roomView) ? MODEL_DELAY_MS : 0; }
+  setSmoothModels(on) {
+    this.choices[this.motionKey] = on;
+    this.saveChoices(); this.emit();
+  }
 
   toggle(key, on = null) {
     const layer = this.layers.get(key);
@@ -49,6 +65,10 @@ export class Layers extends EventTarget {
   sync() {
     const blueprint = this.app.blueprint, topics = [...blueprint.topics.values()], wanted = new Map();
     if (!this.bus.live) return;
+    if (this.runId !== blueprint.runId) {
+      this.runId = blueprint.runId;
+      this.tf.resetHistory();
+    }
     const add = (key, make, visible) => wanted.set(key, {make, visible});
     const byTopic = name => topics.find(topic => topic.topic === name);
     const inModule = (topic, test) => {
