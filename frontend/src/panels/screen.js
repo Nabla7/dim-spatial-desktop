@@ -97,6 +97,28 @@ function build(app, topic, state, again) {
   return panel;
 }
 
+// Make space for a room or a routine without unpinning the user's cameras.
+// Restoring looks the streams up again. Never reuse topics from an older run.
+const hidden = new WeakMap();
+export function cameraScreens(app) {
+  const run = app.blueprint.runId;
+  const keys = (app.dock.panels || []).filter(p => !p.closing && p.id.startsWith('feed:')).map(p => p.id.slice(5));
+  if (keys.length) return {label: 'Hide feeds', toggle() {
+    hidden.set(app, {run, keys});
+    for (const key of keys) app.dock.close('feed:' + key);
+  }};
+  const saved = hidden.get(app);
+  if (!saved || saved.run !== run) return null;
+  return {label: 'Show feeds', toggle() {
+    if (app.blueprint.runId !== run) return;
+    for (const layer of app.layers.list()) {
+      const topic = layer.colorTopic;
+      if (topic && saved.keys.includes(topic.key)) openScreen(app, topic, {toggle: false});
+    }
+    hidden.delete(app);
+  }};
+}
+
 // When a blueprint runs again, the screens the user kept for it open again, once its cameras are known.
 export function watchScreens(app) {
   let restoredFor = null;

@@ -8,9 +8,10 @@ import {gateway} from '../data/gateway.js';
 import {brief, words} from '../util.js';
 import {FORM_ASK} from '../data/agents.js';
 import {codingAgent} from './agent.js';
-import {openActions} from './context-actions.js';
+import {drawActionControls, openActions} from './context-actions.js';
 import {openArmCalibration} from './arm-calibration.js';
 import {openModule} from './module.js';
+import {cameraScreens} from './screen.js';
 
 export function openControl(app, {compact = false} = {}) {
   const id = 'control';
@@ -364,7 +365,7 @@ export function openControl(app, {compact = false} = {}) {
       ...(!compact && controls.contextual.available ? [{id: 'routines', label: 'ROUTINES', onClick: () => openActions(app)}] : []),
       {id: 'size', label: compact ? 'EXPAND' : 'COMPACT', onClick: resize},
     ];
-    panel.tag = controls.estopLatched ? 'E-STOP' : controls.armed ? 'ARMED' : 'INPUTS OFF';
+    panel.tag = controls.estopLatched ? 'E-STOP' : controls.armed ? 'ARMED' : compact ? 'OFF' : 'INPUTS OFF';
   }
 
   function draw(ui, content) {
@@ -384,7 +385,12 @@ export function openControl(app, {compact = false} = {}) {
         : controls.contextual.context?.source === 'simulator_truth' ? 'Simulation' : 'Live output';
       const hints = [tracker || (mode && words(mode).toUpperCase()), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
       const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
-      ui.wrap(fault || info, content, {size: SIZE.xs, color: ui.tone(fault ? 'danger' : 'fg'), maxLines: 2});
+      const actions = controls.contextual.available;
+      const status = actions ? content.cutTop(40, 5) : content;
+      const screens = actions && !fault && cameraScreens(app);
+      if (screens) ui.button(status.cutRight(117, 6), screens.label, screens.toggle, {id: 'screens', size: SIZE.xs});
+      ui.wrap(fault || info, status, {size: SIZE.xs, color: ui.tone(fault ? 'danger' : 'fg'), maxLines: 2});
+      if (actions) drawActionControls(app, ui, content);
       return;
     }
     if (controls.estopStatus) {
@@ -420,15 +426,17 @@ export function openControl(app, {compact = false} = {}) {
   function build() {
     const next = app.panel({
       id, title: 'Control', glyph: 'robot', width: compact ? 0.33 : 0.46,
-      height: compact ? 0.13 : app.dock.sideHeight(0.66), onClose: () => app.dock.close(id), draw,
+      height: compact ? (controls.contextual.available ? 0.23 : 0.13) : app.dock.sideHeight(0.66), onClose: () => app.dock.close(id), draw,
     });
     header(next);
     const update = () => { header(next); next.invalidate(); }, opts = {signal: next.signal};
     for (const type of ['change', 'drive', 'joints', 'status']) controls.addEventListener(type, update, opts);
     app.xr.addEventListener('change', update, opts);
+    controls.contextual.addEventListener?.('change', update, opts);
+    app.dock.addEventListener?.('change', update, opts);
     next.onDispose = () => {
       if (next !== panel) return; // replaced in this same open panel
-      controls.disarm(); controls.watchStatus(false);
+      controls.disarm('Control panel closed'); controls.watchStatus(false);
     };
     return next;
   }

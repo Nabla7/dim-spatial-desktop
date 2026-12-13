@@ -8,6 +8,7 @@ const hook = registerHooks({resolve(specifier, context, next) {
 }});
 const {openControl} = await import('../frontend/src/panels/control.js');
 const {openActions, watchActions} = await import('../frontend/src/panels/context-actions.js');
+const {cameraScreens} = await import('../frontend/src/panels/screen.js');
 const {Rect} = await import('../frontend/src/ui/rect.js');
 const THREE = await import('three');
 const {ActionView} = await import('../frontend/src/scene/action-view.js');
@@ -280,6 +281,13 @@ test('deck names the selected spot, scrubs in two dimensions and surfaces a late
     assert.ok(text.includes(context.current.detail));
     assert.ok(text.some(t=>t.includes('CANCELLED')));
     assert.match(buttons.get('act:recover:bench:c7').label,/Reset stance/);
+    model.authoring = true;
+    model.receipt = context.current;
+    model.run = {state:'failed', step:3, total:4, detail:'Outside the entry band'};
+    panel.draw(ui,new Rect(0,0,1650,72));
+    assert.ok(text.some(t=>t.includes('FAILED') && t.includes('2 of 4 complete')));
+    assert.ok(text.includes(model.run.detail));
+    assert.equal(buttons.get('act:recover:bench:c7').label, 'Reset stance');
   } finally { life.abort(); }
 });
 
@@ -351,6 +359,7 @@ test('reviewing recent choices only copies editable steps and Save stays outside
   };
   const ui = {
     tone:k=>k, text(){}, heading(){}, chips:(_b,_opts,_tab,cb)=>{chips=cb;},
+    ctx:{fillRect(){},fill(){},stroke(){}},isHot:()=>false,region(){},hair(){},chamfer(){},icon(){},measure:s=>s.length*10,
     field:(_b,_v,opts)=>{input=opts.onInput;}, scroll:(box,_id,body)=>{scrolled=true;body(box);},
     button:(_box,label,cb,opts)=>buttons.set(opts.id,{label,cb,scrolled,...opts}),
   };
@@ -409,4 +418,146 @@ test('Map opens on the surroundings and remembers a different zoom from the task
   target.scale=0.6;
   view.toggle();
   assert.equal(target.scale,0.6);
+});
+
+function routinePanel(t) {
+  const life = new AbortController(), buttons = new Map(), handles = new Map(), calls = [], labels = [];
+  t.after(() => life.abort());
+  const objects = ['cup','glass'].map(target => ({target, name:target, collection:'table_objects', distance_m:0.6,
+    destinations:{tray:target + '_tray', original:target + '_home'}}));
+  const offer = (verb,target,from,to) => ({verb,target,label:verb,object_name:target,requires:[from],produces:to,
+    position:[0,0,1],method:'Supported by gripper'});
+  const offers = objects.flatMap(({target, destinations}) => [offer('pick',target,'ready',target),
+    offer('place',destinations.tray,target,'ready'),offer('place',destinations.original,target,'ready')]);
+  const model = Object.assign(new EventTarget(), {
+    recent:[], providers:[{}], provider:{}, objects, choices:[], samples:[], menu:{routines:[]},
+    context:{objects,state:'ready',revision:'a',offers}, reason:()=>null, emit() {},
+    save: async (name,steps,for_each)=>{calls.push({name,steps,for_each});return {id:'123456789',name};},
+    start:(...args)=>calls.push(args),
+  });
+  let panel, chips, input;
+  const app = {
+    controls:Object.assign(new EventTarget(), {contextual:model}),
+    dock:Object.assign(new EventTarget(), {has:()=>false,sideHeight:()=>0.6,open:p=>{panel=p;}}),
+    panel: opts=>({...opts,signal:life.signal,invalidate(){}}),toast(){},
+  };
+  const ui = {
+    tone:k=>k, text:t=>labels.push(t), heading(){}, chips:(_b,_opts,_tab,cb)=>{chips=cb;},
+    ctx:{fillRect(){},fill(){},stroke(){}},isHot:()=>false,hair(){},chamfer(){},icon(){},measure:s=>s.length*10,
+    region:(rect,opts)=>handles.set(opts.id,{rect,...opts}), shift:34, wrap:s=>{labels.push(s);return 28;},
+    field:(_b,_v,opts)=>{input=opts.onInput;}, scroll:(box,_id,body)=>body(box),
+    button:(_box,label,cb,opts)=>buttons.set(opts.id,{label,cb,...opts}),
+  };
+  function draw() {
+    buttons.clear(); handles.clear(); labels.length=0;
+    panel.draw(ui,new Rect(0,0,800,1300));
+  }
+  openActions(app); draw();
+  const tap = id => {const button = buttons.get(id); assert.ok(button && button.enabled !== false,id);button.cb();draw();};
+  return {draw,buttons,handles,model,labels,calls,tap,shift:ui.shift,
+    name:value=>{input(value);draw();},tab:value=>{chips(value);draw();}};
+}
+
+test('scene arguments only edit the expected slot, including future destinations', t => {
+  const {draw,buttons,model,calls,tap,labels} = routinePanel(t);
+  tap('skill:pick');
+  const pin = model.editor.targets[1];
+  model.editor.select(pin,'previous'); draw();
+  assert.ok(!buttons.has('node:0'));
+  model.editor.select(pin,'a'); draw();
+  assert.ok(labels.includes('glass'));
+  tap('skill:place');
+  const places = model.editor.targets;
+  assert.deepEqual(places.map(o=>o.target),['glass_tray','glass_home']);
+  model.editor.select(pin,'a'); draw();
+  assert.ok(!buttons.has('node:1'));
+  model.editor.select(places[0],'a'); draw();
+  assert.ok(labels.includes('glass_tray'));
+  assert.ok(!calls.length);
+  tap('repeat:table_objects');
+  assert.ok(labels.includes('Item') && labels.includes('Tray'));
+  tap('node:1');
+  assert.equal(labels.filter(t=>t==='Supported by gripper').length,2);
+  assert.ok(!calls.length);
+});
+
+test('grip drag in a scrolled panel invalidates an impossible loop and Undo restores the template',async t=>{
+  const {draw,buttons,handles,shift,name,tap,calls} = routinePanel(t);
+  tap('for-each:table_objects'); tap('skill:pick'); tap('skill:place'); tap('argument:place:tray');
+  name('Clear table');
+  assert.equal(buttons.get('save').enabled,true);
+  const a=handles.get('grip:0'), b=handles.get('grip:1');
+  a.onDown(); a.onDrag(b.rect.cx,b.rect.cy-shift); draw(); a.onUp(); draw();
+  assert.equal(buttons.get('node:0').label,'Place');
+  assert.equal(buttons.get('save').enabled,false);
+  tap('undo');
+  assert.equal(buttons.get('node:0').label,'Pick');
+  await buttons.get('save').cb();
+  assert.deepEqual(calls,[{name:'Clear table',for_each:'table_objects',
+    steps:[{verb:'pick',target:'item'},{verb:'place',target:'tray'}]}]);
+});
+
+test('review freezes membership, separates unrelated routines and starts only the reviewed objects',t=>{
+  const {draw,buttons,model,tab,tap,calls,labels} = routinePanel(t);
+  const steps=[{verb:'pick',target:'item'},{verb:'place',target:'tray'}];
+  const resolved=model.objects.flatMap(o=>[{verb:'pick',target:o.target},{verb:'place',target:o.destinations.tray}]);
+  const saved={version:2,id:'abc',name:'Clear table',for_each:'table_objects',steps,resolved};
+  model.menu.routines=[saved,{version:1,id:'old',name:'Walk home',steps:[{verb:'walk',target:'home'}]}];
+  tab('saved');
+  assert.ok(!buttons.has('edit:old'));
+  tap('other-routines'); assert.ok(buttons.has('edit:old'));
+  tap('retarget:abc'); assert.ok(buttons.has('run-bound:abc:a'));
+  model.menu.routines=[{...saved,resolved:resolved.slice(2)}]; draw();
+  assert.ok(!buttons.has('run-bound:abc:a'));
+  assert.ok(labels.some(t=>t.includes('selection changed')));
+  assert.ok(!calls.length);
+  tap('back'); tap('retarget:abc'); tap('run-bound:abc:a');
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0][2].resolved,resolved.slice(2));
+});
+
+test('step results name the completed object, stopped attempt and untouched destination', t=>{
+  const {draw,model,tap,tab,labels} = routinePanel(t);
+  const steps=model.objects.flatMap(o=>[{verb:'pick',target:o.target},{verb:'place',target:o.destinations.tray}]);
+  const results=steps.slice(0,3).map((action,i)=>({action,id:String(i+1),state:i===2?'cancelled':'succeeded',
+    detail:['Lift verified','On tray','Grip lost'][i]}));
+  model.run={id:'batch',name:'Clear table',state:'failed',total:4,step:3,steps,results,detail:'Grip lost'};
+  tab('saved');
+  assert.ok(labels.some(label=>label.includes('Step 3 of 4')));
+  tap('results:batch');
+  assert.ok(labels.includes('On tray'));
+  assert.equal(labels.filter(x=>x==='Confirmed').length,2);
+  assert.ok(labels.includes('Stopped') && labels.includes('Not run'));
+  model.run={...model.run,id:'another'};
+  draw();
+  assert.ok(!labels.includes('On tray'));
+});
+
+test('Add on an observed object edits a compatible flow without running the live choice',t=>{
+  const {draw,buttons,model,tab,tap,labels,calls}=routinePanel(t);
+  model.choice=model.context.offers[3];
+  model.choices=[model.choice];
+  model.focus=model.objects[1];
+  tab('now');tap('add:pick:glass:a');
+  assert.ok(labels.includes('glass') && buttons.has('node:0'));
+  assert.equal(calls.length,0);
+  tab('now');draw();
+  assert.ok(!buttons.has('add:pick:glass:a'));
+  assert.ok(buttons.has('run:pick:glass:a'));
+});
+
+test('hiding screens preserves other panels and an old camera selection cannot cross runs',()=>{
+  const keys=['front','left','right'],closed=[];
+  const app={blueprint:{runId:'one'},dock:{panels:[{id:'control'},...keys.map(k=>({id:'feed:'+k}))],
+    close:id=>closed.push(id)},layers:{list:()=>assert.fail('stale topics')}};
+  const hide=cameraScreens(app);
+  assert.equal(hide.label,'Hide feeds');
+  hide.toggle();
+  assert.deepEqual(closed,keys.map(k=>'feed:'+k));
+  app.dock.panels=[{id:'control'}];
+  const show=cameraScreens(app);
+  assert.equal(show.label,'Show feeds');
+  app.blueprint.runId='two';
+  show.toggle();
+  assert.equal(cameraScreens(app),null);
 });

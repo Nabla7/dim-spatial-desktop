@@ -123,7 +123,7 @@ export class App extends EventTarget {
     watchScreens(this);
     watchRecord(this);
     const showControl = () => { if (!this.dock.has('control')) openControl(this, {compact: true}); };
-    watchActions(this, showControl);
+    watchActions(this);
     this.reopen();
     this.blueprint.start();
     // An interactive run starts with its disarmed controls. Leave room for
@@ -280,7 +280,7 @@ export class App extends EventTarget {
     reference?.addEventListener?.('reset', () => { this.controls.xr.stop(); this.xr.recenter(); }, {signal: events.signal});
     const visibility = () => {
       this.layers.feeds.setXrVisibility(session.visibilityState === 'visible');
-      if (session.visibilityState !== 'visible') this.controls.disarm();
+      if (session.visibilityState !== 'visible') this.controls.disarm('Headset view hidden');
     };
     session.addEventListener('visibilitychange', visibility, {signal: events.signal});
     visibility();
@@ -289,7 +289,7 @@ export class App extends EventTarget {
   onSessionEnd() {
     this.sessionEvents?.abort();
     this.layers.feeds.setXrVisibility(null);
-    this.controls.disarm();
+    this.controls.disarm('Headset session ended');
     if (this.sceneView.walk.on) this.sceneView.leave();
     this.orbit.enabled = true;
     this.dock.setMode('hud');

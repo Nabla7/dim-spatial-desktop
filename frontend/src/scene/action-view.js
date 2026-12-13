@@ -67,7 +67,7 @@ export class ActionView {
     if (!this.available) return;
     const preference = this.layers.choices[blueprint.name + '|@task'];
     // Keep an explicitly configured map on first use.
-    const configured = Object.keys(this.layers.choices).some(k => k.startsWith(blueprint.name + '|'));
+    const configured = Object.keys(this.layers.choices).some(k => k.startsWith(blueprint.name + '|') && !k.endsWith('|@room'));
     if (preference ?? !configured) this.set(true);
   }
 
@@ -106,6 +106,15 @@ export class ActionView {
     const {stage, xr} = this.app;
     return this.active && this.layers.framed && !this.model.inspecting &&
       !stage.lifeSize && !xr?.presenting && !xr?.native;
+  }
+
+  chooseRoom(on) {
+    if (!this.canWiden) return;
+    this.widen(on);
+    if (!!this.room !== on) return;
+    this.initialRoom = false;
+    this.layers.choices[this.app.blueprint.name + '|@room'] = on;
+    this.layers.saveChoices();
   }
 
   widen(on) {
@@ -234,6 +243,7 @@ export class ActionView {
     const stage = this.app.stage;
     if (on) {
       this.yaw = stage.target.yaw;
+      this.initialRoom = this.layers.choices[this.app.blueprint.name + '|@room'] !== false;
       this.viewScale = null;
       this.focus();
     } else {
@@ -341,7 +351,8 @@ export class ActionView {
     const {app, model, pins} = this;
     const revision = model.context?.revision, provider = model.provider;
     for (const [key, pin] of pins) {
-      if (pin.provider === provider && pin.revision === revision && choices.some(o => sameStep(o, pin.offer))) continue;
+      if (pin.provider === provider && pin.revision === revision &&
+          choices.some(o => sameStep(o, pin.offer) && o.draft === pin.offer.draft)) continue;
       app.pointers.unpick(pin.mesh);
       pin.mesh.removeFromParent();
       pins.delete(key);
@@ -350,9 +361,10 @@ export class ActionView {
     if (!choices.length) return;
     this.pinGeometry ??= new THREE.SphereGeometry(1, 16, 10);
     const paint = () => new THREE.MeshBasicMaterial({depthWrite: false, depthTest: false, transparent: true});
-    this.pinEdge ??= paint(); this.pinFill ??= paint();
+    this.pinEdge ??= paint(); this.pinFill ??= paint(); this.pinMuted ??= paint();
     this.pinEdge.color.copy(app.theme.three.bg);
     this.pinFill.color.copy(app.theme.three.primary);
+    this.pinMuted.color.copy(app.theme.three.muted || app.theme.three.primary);
     for (const offer of choices) {
       const key = JSON.stringify([offer.verb, offer.target]);
       let pin = pins.get(key);
@@ -373,16 +385,21 @@ export class ActionView {
             model.emit();
           },
           onClick: () => {
-            if (mesh.visible && pins.get(key) === pin && provider === model.provider && !model.inspecting)
-              model.choose(pin.offer, revision);
+            if (!mesh.visible || pins.get(key) !== pin || provider !== model.provider || model.inspecting) return;
+            if (pin.offer.draft) model.editor?.select(pin.offer, revision);
+            else if (pin.offer.object) model.focusObject(pin.offer.target, revision);
+            else model.choose(pin.offer, revision);
           },
         });
       }
       pin.offer = offer;
       const {mesh} = pin;
+      mesh.children[0].material = offer.object && offer.reason && !offer.draft && this.hovered !== pin
+        ? this.pinMuted : this.pinFill;
       mesh.position.fromArray(offer.position).applyMatrix4(pose);
+      if (offer.object || offer.draft) mesh.position.z += 0.07;
       mesh.visible = Math.hypot(mesh.position.x - center.x, mesh.position.y - center.y) < limit;
-      const radius = THREE.MathUtils.clamp(0.012 / app.stage.view.scale, 0.026, 0.052);
+      const radius = THREE.MathUtils.clamp(0.012 / app.stage.view.scale, 0.026, offer.object && !offer.draft ? 0.052 : 0.031);
       mesh.scale.setScalar(radius * (this.hovered === pin ? 1.24 : 1));
     }
   }
@@ -396,6 +413,12 @@ export class ActionView {
     this.nearby = null;
     const clear = () => { if (this.pins.size) this.refreshPins(null, []); };
     if (!model.available || model.inspecting || model.stale) return clear();
+    // Wait for the room, observations and robot bounds before framing a new
+    // tabletop session. Respect a manual Table choice and XR's own scale.
+    if (this.initialRoom && this.canWiden && model.objects?.length) {
+      this.widen(true);
+      if (this.room) this.initialRoom = false;
+    }
     const context = model.context, tf = layers.tf;
     if (this.active && layers.follow && !stage.lifeSize && !this.app.xr.presenting) {
       // Soft three-quarter chase angle. Ignore the small side-to-side swing
@@ -419,22 +442,39 @@ export class ActionView {
     if (!tf.knows(context.frame_id) || tf.rootOf(context.frame_id) !== tf.root) return clear();
     const pose = tf.lookup(context.frame_id), current = context.current;
     const active = current?.state === 'running';
-    const target = active ? context.offers.find(o => sameStep(o, current.action)) : model.choice;
-    const pos = target?.position;
-    if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return clear();
-    anchor.position.fromArray(pos).applyMatrix4(pose);
     const {center, scale} = stage.view;
+    const limit = stage.radius * 0.76 / scale;
+    const visible = pose && this.active && !active && !model.running && !model.pending
+      && (this.app.dock.has('context:deck') || this.app.dock.has('control') || this.app.dock.has('routines'))
+      && !this.app.controls.moving && !this.app.controls.aiming;
+    const choice = model.choice, objects = model.objects || [];
+    // Keep the same physical marker while targeting or hovering an object.
+    // A held load switches the scene to placement, leaving both hands clear.
+    const choosing = objects.length && model.options.some(o => objects.some(obj => obj.target === o.target));
+    const draft = visible && model.editor?.targets;
+    if (visible) {
+      const pins = draft || (choosing ? objects.map(obj => ({object: true, target: obj.target, object_name: obj.name,
+        position: obj.position, distance_m: obj.distance_m, reason: obj.hint})) : sceneChoices(model.choices, choice));
+      this.refreshPins(pose, pins, center, stage.clipping && !stage.lifeSize ? limit : Infinity);
+    } else clear();
+    const hovered = this.hovered?.mesh.visible && this.hovered.offer;
+    const inspecting = hovered && hovered.target !== choice?.target;
+    const focus = model.focus;
+    const target = active ? context.offers.find(o => sameStep(o, current.action))
+      : draft ? hovered || draft[0]
+      : inspecting ? hovered : choice || (focus && {object: true, object_name: focus.name, position: focus.position,
+        distance_m: focus.distance_m, reason: focus.hint});
+    const pos = target?.position;
+    if (!pose || !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)) return;
+    if ((model.driving || !this.active) && objects.length && !model.focusId && !model.selected) return;
+    anchor.position.fromArray(pos).applyMatrix4(pose);
     const dx = anchor.position.x - center.x, dy = anchor.position.y - center.y;
-    const limit = stage.radius * 0.76 / scale, range = Math.hypot(dx, dy);
+    const range = Math.hypot(dx, dy);
     const far = stage.clipping && !stage.lifeSize && range > limit;
     if (this.room && range < this.room.span) {
       this.nearby = anchor.position;
       this.stance = !!target.footprint && !target.region && Math.abs(anchor.position.z - this.room.floor) < 0.1 * this.room.span;
     }
-    const visible = this.active && !active && !model.running && !model.pending && this.app.dock.has('context:deck')
-      && !this.app.controls.moving && !this.app.controls.aiming;
-    if (visible) this.refreshPins(pose, sceneChoices(model.choices, target), center, stage.clipping && !stage.lifeSize ? limit : Infinity);
-    else clear();
     // The deck shows progress. Keep the grasp, placement and feet unobscured.
     if (active && !far) return;
     if (far) {
@@ -444,15 +484,15 @@ export class ActionView {
       this.arrow.scale.setScalar(0.45 / scale);
       this.arrow.position.z = 0.005 / scale;
     }
-    const ready = !active && !model.reason(target);
-    const showRange = far || (!ready && target.footprint && !target.region);
+    const ready = !model.authoring && !inspecting && !target.object && !active && !model.reason(target);
+    const showRange = far || target.object || (!ready && target.footprint && !target.region);
     const distance = showRange && Number.isFinite(target.distance_m) ? ' · ' + target.distance_m.toFixed(1) + ' m' : '';
     this.draw(ready && !far ? 'X   ' + target.label : target.object_name + distance, ready);
-    const width = THREE.MathUtils.clamp((this.room ? 0.34 : 0.25) / scale, this.closeup ? 0.14 : 0.35, 1.1);
+    const width = THREE.MathUtils.clamp((this.room ? 0.27 : 0.23) / scale, this.closeup ? 0.14 : 0.28, 1.1);
     this.badge.scale.set(width, width * 144 / 512, 1);
-    this.badge.position.z = far ? 0.045 / scale : this.closeup ? 0.155 : this.room ? 0.27 : 0.23;
+    this.badge.position.z = far ? 0.045 / scale : this.closeup || choosing || draft ? 0.15 : this.room ? 0.27 : 0.23;
     this.ring.position.z = 0.018;
-    this.ring.scale.setScalar(this.pins.size ? 0.62 : 1);
+    this.ring.scale.setScalar(choosing ? 0.42 : this.pins.size ? 0.62 : 1);
     this.ring.visible = !far;
     this.arrow.visible = far;
     if (!far && !model.running && !model.pending && (target.footprint || target.region) && model.options.includes(target))

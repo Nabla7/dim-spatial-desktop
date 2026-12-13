@@ -251,6 +251,9 @@ test('only distinct offered positions get markers and a placement strip keeps it
   const choices = [box, glass, {...glass, verb: 'look'}, {...box, target: 'near', position: [1.04, 2, 0.75]},
     {...box, target: 'unknown', position: null}, {...box, target: 'far', reason: 'Too far', position: [2,3,0]}];
   assert.deepEqual(sceneChoices(choices, box), [glass]);
+  const spot = {...box, verb:'place', target:'spot'};
+  const next = {...spot, target:'out', position:[1.085,2,0.75]};
+  assert.deepEqual(sceneChoices([spot,next],spot), [next]);
   assert.deepEqual(sceneChoices(choices, {...box, region: 'slot'}), []);
   assert.deepEqual(sceneChoices(choices, pick), []);
   assert.throws(() => readMenu(JSON.stringify({...menu, context: {...menu.context, offers: [{...pick, position: [0,1]}]}})));
@@ -671,4 +674,94 @@ test('one stalled module cannot queue another pass or populate a new run', async
   assert.equal(controls.statuses[0].value, undefined);
   assert.equal(calls.length, 1);
   controls.watchStatus(false);
+});
+
+test('looking at another object cannot activate a nearby grasp or send motion from the editor', async t => {
+  const {app, controls, model, post, x, calls} = setup(t);
+  const crate = {target:'crate', name:'Crate', position:[0.5,0,0.7], distance_m:0.5};
+  const tote = {target:'tote', name:'Tote', position:[2,0,0.6], distance_m:2, hint:'Walk closer'};
+  post({...menu, context:{...menu.context, objects:[crate,tote]}});
+  controls.arm(true);
+  app.actionView = {hovered:{mesh:{visible:true}, offer:{...tote, object:true}, revision:'r1'}};
+  x(); x();
+  assert.equal(model.focus.name, 'Tote');
+  assert.ok(!model.choice);
+  model.focusObject('crate','old');
+  assert.equal(model.focus.name, 'Tote');
+  model.focusObject('crate','r1');
+  app.actionView.hovered = null;
+  model.editor = {active:true};
+  x();
+  assert.equal(calls.length, 0);
+  model.editor = null;
+  x(); await tick();
+  assert.deepEqual(calls.map(c => c.method), ['run_action']);
+});
+
+test('one application of a saved loop submits its complete reviewed binding and no local step calls', async t => {
+  const {controls, model, post, calls} = setup(t);
+  const template = [{verb:'grasp', target:'item'}, {verb:'release',target:'shelf'}];
+  const resolved = [pick,unload,pick,other].map(({verb,target})=>({verb,target}));
+  const routine = {id:'loop',name:'Sort',version:2,for_each:'boxes',steps:template,resolved};
+  post({...menu, routines:[routine]});
+  await model.save('Sort', template, 'boxes');
+  assert.deepEqual(calls[0].kwargs, {name:'Sort', steps:template,for_each:'boxes'});
+  assert.equal(calls.length,1);
+  controls.arm(true);
+  await model.start(pick,'r1',routine);
+  assert.deepEqual(calls[1].kwargs, {routine_id:'loop',revision:'r1',targets:['crate','shelf','crate','bench']});
+  assert.deepEqual(calls.map(c => c.method),['save_routine','run_routine']);
+});
+
+test('hiding Desktop cancels its own action and explains that interruption only on that run', async t => {
+  const {controls, model, post, calls, x} = setup(t);
+  const run = {id:'ticket', name:'Move', state:'running', step:1, total:1, steps:[pick]};
+  post(menu); controls.arm(true); x(); await tick();
+  post({...menu, run});
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await tick();
+  assert.equal(controls.armed,false);
+  assert.deepEqual(calls.at(-1), {id:'arm', method:'cancel_run', kwargs:{run_id:'ticket'}});
+  post({...menu, run:{...run, state:'cancelled'}});
+  assert.equal(model.cancelReason,'Desktop was hidden');
+  post({...menu, run:{...run, id:'other', state:'cancelled'}});
+  assert.equal(model.cancelReason,null);
+});
+
+test('the same module refresh keeps a draft while a new robot run invalidates its owner', t => {
+  const {model, post, app} = setup(t);
+  post(menu);
+  const before = model.provider;
+  model.discover([structuredClone(provider)]);
+  assert.equal(model.provider,before);
+  assert.equal(model.providers[0],before);
+  app.blueprint.runId = 'replacement';
+  model.discover([structuredClone(provider)]);
+  assert.notEqual(model.provider,before);
+  assert.equal(model.menu,null);
+});
+
+test('X over another placement marker previews that destination before dispatch', async t => {
+  const {app,controls,model,post,calls,x}=setup(t);
+  post({...menu,context:{...menu.context,state:'loaded'}});
+  controls.arm(true);
+  assert.equal(model.choice.target,unload.target);
+  app.actionView = {hovered:{mesh:{visible:true},offer:other,revision:'r1'}};
+  x();await tick();
+  assert.equal(model.choice.target, other.target);
+  assert.equal(calls.length,0);
+  app.actionView.hovered=null;
+  x();await tick();
+  assert.equal(calls[0].kwargs.target,other.target);
+});
+
+test('driving clears object focus as well as a manually selected action',t=>{
+  const {post,controls,model}=setup(t);
+  const crate={target:'crate',name:'Crate',position:[0,0,1],distance_m:0.6};
+  post({...menu,context:{...menu.context,objects:[crate]}});
+  model.focusObject('crate','r1');
+  assert.equal(model.focusId,'crate');
+  controls.moving=true;controls.dispatchEvent(new Event('drive'));
+  assert.equal(model.focusId,null);
 });

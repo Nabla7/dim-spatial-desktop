@@ -1,11 +1,11 @@
-// The deck gives the next available move. The panel is an editor and a
-// monitor for the very same choices, including the ones that are blocked.
+// Spatial selection, visual authoring and explicit review share one owner.
 import {bindingPreview, groupOffers, nearbyRoutines, preview, regionSamples, sampleGrid, sameStep} from '../data/context-actions.js';
+import {draftPlan, objectOptions, step, title} from '../data/routine-editor.js';
+import {addOption, draftHeader, drawBuilder} from './routine-builder.js';
 import {SIZE} from '../ui/holo.js';
 import {words} from '../util.js';
 
 const DECK = 'context:deck', PANEL = 'routines';
-const step = ({verb, target}) => ({verb, target});
 const key = o => o.verb + ':' + o.target;
 const source = c => c?.source === 'simulator_truth' ? 'SIM TRUTH' : words(c?.source || 'observing').toUpperCase();
 const distance = offer => Number.isFinite(offer?.distance_m) ? offer.distance_m.toFixed(2) + ' m' : '';
@@ -44,106 +44,128 @@ function drawSamples(ui, area, points, selected, id, choose, live = true) {
   ui.region(area, {id, onDown: set, onDrag: set});
 }
 
-function openDeck(app, control, dismiss) {
+// The normal operating view has no banner. The floor and objects carry
+// the cues. Reserve the floating strip for a placement or a run in progress.
+function openDeck(app) {
   const model = app.controls.contextual;
   const panel = app.panel({
-    id: DECK, bare: true, width: 1.14, height: 0.068,
+    id: DECK, bare: true, width: 0.51, height: 0.062,
     draw(ui, content) {
-      const {choice, context, choices, run, running, stale} = model;
-      const revision = context?.revision, reason = model.reason(), ready = !reason;
-      const active = running && run.steps[run.step - 1];
-      const focus = active ? context.offers.find(o => sameStep(o, active)) : choice;
-      const tag = [source(context), distance(focus)].filter(Boolean).join(' · ');
-      if (!running) ui.button(content.cutRight(42, 10), '', dismiss, {id: 'dismiss', icon: 'close', tone: 'muted'});
-      ui.button(content.cutRight(157, 12), 'ROUTINES', () => openActions(app),
-        {id: 'routines', icon: 'grid', size: SIZE.sm, on: app.dock.has(PANEL),
-          sub: !running && model.recent.length > 1 ? 'Reuse ' + model.recent.length + ' steps' : ''});
-      const view = app.actionView;
-      if (view.available) ui.button(content.cutRight(126, 10), view.active ? 'MAP' : 'TASK VIEW',
-        () => view.toggle(), {id: 'task-view', icon: view.active ? 'grid' : 'eye', size: SIZE.xs});
-      if (view.canWiden) ui.button(content.cutRight(114, 10), view.room ? 'TABLE' : 'ROOM',
-        () => view.widen(!view.room), {id: 'room-view', size: SIZE.xs, on: !!view.room});
-      if (view.room) ui.button(content.cutRight(130, 10), view.closeup ? 'C   WIDE' : 'C   DETAIL',
-        () => view.inspect(!view.closeup), {id: 'room-detail', size: SIZE.xs,
-          enabled: !!view.closeup || view.canInspect, on: !!view.closeup});
-      const points = running || stale ? [] : model.samples;
-      const adjusting = points.length > 1 && points.includes(choice);
-      const alternative = model.alternative;
-      const button = content.cutRight(adjusting ? 184 : alternative ? 199 : 247, 14);
+      const {choice, context, run, running, stale} = model;
       if (running) {
-        ui.button(button, 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', sub: 'Hold current pose'});
-      } else if (!app.controls.armed && !app.dock.has('control')) {
-        ui.button(button, 'CONTROL', control, {id: 'control', icon: 'robot', sub: 'Arm to interact'});
-      } else {
-        const label = model.pending ? 'Starting…' : adjusting ? 'Confirm' : choice ? choice.label : 'No action';
-        ui.button(button, (ready ? 'X    ' : '') + label, () => model.start(choice, revision),
-          {id: choice ? 'act:' + key(choice) + ':' + revision : 'none', enabled: ready, on: ready, size: SIZE.md});
-      }
-      if (alternative) {
-        ui.button(content.cutRight(187, 10), 'Z    ' + alternative.label,
-          () => model.choose(alternative, revision), {id: 'preview:' + key(alternative) + ':' + revision,
-            size: SIZE.sm, sub: 'Switch action'});
-      }
-      if (!running && (choices.length > 1 || !choices.includes(choice) && choices.length)) {
-        const index = choices.indexOf(choice);
-        ui.button(content.cutRight(108, 12), (index + 1) + ' / ' + choices.length,
-          () => model.cycle(1), {id: 'cycle', size: SIZE.sm, sub: '[   ]  Cycle'});
-      }
-      if (adjusting) {
-        const patch = sampleGrid(points).length > 1;
-        const description = content.cutLeft(Math.min(404, content.w * 0.53), 16).inset(12, 0, 0, 0);
-        const help = patch ? 'Drag or , .   /   Shift for depth' : 'Drag or , . to preview';
-        detail(ui, description.cutTop(39), choice.label, 'primary', SIZE.md);
-        detail(ui, description, model.error || reason || help, model.error || reason ? 'warn' : 'fg', SIZE.xs);
-        drawSamples(ui, content, points, choice, 'spot:' + revision, o => model.choose(o, revision));
+        ui.button(content.cutRight(122, 12), 'Cancel', () => model.cancel(run.id),
+          {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
+        const action = context.offers.find(o => sameStep(o, run.steps[run.step - 1]));
+        const current = [action?.label || run.name, action?.object_name].filter(Boolean).join(' · ');
+        detail(ui, content.cutTop(36), (run.step || 1) + ' / ' + run.total + '    ' + current, 'primary', SIZE.md);
+        detail(ui, content, stale ? 'Waiting for an update' : words(run.detail), stale ? 'warn' : 'fg', SIZE.sm);
         return;
       }
-      const top = content.cutTop(39);
-      // A completed decision can leave a monitored hold. If that later
-      // fails, the current observation takes precedence over the old run.
-      const failure = !running && !stale && ['failed', 'cancelled'].includes(context?.current?.state) && context.current;
-      const outcome = failure || run;
-      const interrupted = !running && outcome && outcome.state !== 'succeeded' && !model.selected;
-      const title = !choice && outcome ? words(outcome.state).toUpperCase() : running ? (run.step || 1) + '/' + run.total + '   ' + (focus?.label || run.name)
-        : (interrupted ? words(outcome.state).toUpperCase() + '   /   ' : '') + (focus?.object_name || words(context?.state || 'Nearby actions'));
-      ui.text(title, top.x + 12, top.cy + 2, {size: SIZE.lg, family: 'display', weight: 600, max: top.w - 212, color: ui.tone(interrupted ? 'warn' : ready ? 'primary' : 'fg')});
-      ui.text(tag, top.r, top.cy, {align: 'right', size: SIZE.xs, family: 'mono', color: ui.tone('muted'), max: 192});
-      // Keep the rejection in the progress panel. A stale failure must not
-      // conceal a new recovery option or changing grip/support evidence.
-      const problem = model.error || (stale || !running ? reason : null) || (interrupted && failure?.detail);
-      const pointed = view.hovered?.mesh.visible && view.hovered.offer;
-      const message = running ? [...new Set([run.detail, context.detail].filter(Boolean).map(words))].join('   /   ')
-        : pointed ? 'Select   /   ' + pointed.label + '   ·   ' + pointed.object_name
-        : (!choice && run ? words(run.state) + '   /   ' + run.detail : context?.detail);
-      detail(ui, content.inset(12, 0), problem || message, problem ? 'warn' : 'fg', SIZE.sm);
+      const failure = context?.current;
+      const interrupted = !model.selected && ['failed', 'cancelled'].includes(failure?.state);
+      const points = model.samples, adjusting = points.length > 1 && points.includes(choice);
+      const revision = context?.revision, reason = model.reason(choice, revision);
+      const confirm = content.cutRight(adjusting ? 183 : 209, 12);
+      if (choice) ui.button(confirm, (reason || model.authoring ? '' : 'X    ') + (adjusting ? 'Confirm' : choice.label),
+        () => model.start(choice, revision), {id: 'act:' + key(choice) + ':' + revision,
+          enabled: !reason, on: !reason, size: SIZE.sm});
+      if (adjusting) {
+        const description = content.cutLeft(Math.min(335, content.w * 0.55), 12);
+        detail(ui, description.cutTop(36), choice.label, 'primary', SIZE.sm);
+        detail(ui, description, reason || (sampleGrid(points).length > 1 ? 'Drag to move · Shift for depth' : 'Drag to choose a spot'), reason ? 'warn' : 'fg');
+        if (!stale) drawSamples(ui, content, points, choice, 'spot:' + revision, o => model.choose(o, revision));
+      } else if (interrupted) {
+        // A controller can report cancellation when cleaning up a failed
+        // step. Use the matching routine outcome, never a previous run.
+        const outcome = model.receipt === failure && !running ? run : failure;
+        const progress = outcome.total > 1 ? '   ·   ' + (outcome.step - 1) + ' of ' + outcome.total + ' complete' : '';
+        detail(ui, content.cutTop(34), words(outcome.state).toUpperCase() + progress, 'warn', SIZE.sm);
+        detail(ui, content, (outcome === run && model.cancelReason) || outcome.detail || failure.detail, 'fg', SIZE.sm);
+      }
     },
   });
   observe(app, panel);
   app.dock.open(panel, 'deck');
 }
 
-export function watchActions(app, control) {
+export function watchActions(app) {
   const model = app.controls.contextual;
-  let dismissed = null;
   const update = () => {
     const visible = model.available && !model.inspecting && app.blueprint.running;
-    if (!visible) {
-      for (const id of [PANEL, DECK]) if (app.dock.has(id)) app.dock.close(id);
-    } else if (!app.dock.has(DECK) && (model.running || dismissed !== model.runId || app.dock.has(PANEL))) {
-      openDeck(app, control, () => { dismissed = model.runId; app.dock.close(DECK); });
-    }
+    if (!visible && app.dock.has(PANEL)) app.dock.close(PANEL);
+    const transient = visible && (model.running ? !app.dock.has(PANEL) : (!model.authoring && model.samples.length > 1) ||
+      (!model.selected && ['failed', 'cancelled'].includes(model.context?.current?.state)));
+    if (transient && !app.dock.has(DECK)) openDeck(app);
+    else if (!transient && app.dock.has(DECK)) app.dock.close(DECK);
   };
   model.addEventListener('change', update);
+  app.dock.addEventListener('change', update);
   app.blueprint.addEventListener('change', update);
   for (const owner of [app.replay, app.scenes]) for (const event of ['open', 'close']) owner.addEventListener(event, update);
 }
 
-function drawProgress(ui, box, model) {
+// One place to select the view and confirm an object action with a mouse
+// or a ray. Moving focus can never dispatch a command by itself.
+export function drawActionControls(app, ui, box) {
+  const model = app.controls.contextual, view = app.actionView;
+  const buttons = box.cutTop(47, 9);
+  if (view?.available) {
+    if (view.room) ui.button(buttons.cutRight(92, 7), view.closeup ? 'Wide' : 'Detail', () => view.inspect(!view.closeup),
+      {id: 'room-detail', enabled: !!view.closeup || view.canInspect, size: SIZE.sm});
+    if (view.canWiden) ui.button(buttons.cutRight(90, 7), view.room ? 'Table' : 'Room', () => view.chooseRoom(!view.room),
+      {id: 'room-view', size: SIZE.sm});
+    ui.button(buttons.cutRight(85, 7), view.active ? 'Map' : 'Task', () => view.toggle(),
+      {id: 'task-view', size: SIZE.sm});
+  }
+  ui.button(buttons, 'Routines', () => openActions(app),
+    {id: 'routines', icon: 'grid', size: SIZE.sm, on: app.dock.has(PANEL)});
+  if (!model.context || !model.reason) return;
+  if (model.running) {
+    const {run} = model;
+    ui.button(box.cutRight(122, 8), 'Cancel', () => model.cancel(run.id),
+      {id: 'cancel:' + run.id, size: SIZE.sm, tone: 'warn'});
+    ui.wrap(run.name + ' · ' + run.step + ' / ' + run.total, box, {size: SIZE.sm, maxLines: 2});
+    return;
+  }
+  if (model.authoring) {
+    ui.button(box, 'Show object actions', () => model.editor.objects(),
+      {id: 'show-objects', icon: 'scene', align: 'left', size: SIZE.sm, sub: 'Keeps your draft'});
+    return;
+  }
+  const {choice, alternative, context} = model;
+  const revision = context.revision;
+  if (!choice) {
+    const focus = model.focus;
+    const message = model.error || model.problem || (focus && [focus.name, focus.hint].filter(Boolean).join(' · '));
+    if (model.focusId) ui.button(box.cutRight(50, 8), '', () => model.focusObject(null, revision), {id: 'clear-focus', icon: 'close'});
+    ui.wrap(message || 'Select a marked object to see its actions.', box, {size: SIZE.sm, maxLines: 2});
+    return;
+  }
+  const reason = model.reason(choice, revision);
+  if (model.choices.length > 1) ui.button(box.cutRight(58, 7), '', () => model.cycle(1),
+    {id: 'cycle', icon: 'chevron', enabled: !model.pending && !model.stale});
+  if (alternative) ui.button(box.cutRight(137, 7), 'Z  ' + alternative.label, () => model.choose(alternative, revision),
+    {id: 'preview:' + key(alternative) + ':' + revision, size: SIZE.sm});
+  if (!app.controls.armed && !model.pending) {
+    detail(ui, box.cutTop(39, 2), choice.label + ' · ' + choice.object_name, 'fg', SIZE.sm);
+    detail(ui, box, model.error || reason, 'muted');
+    return;
+  }
+  const label = model.pending ? 'Starting…' : choice.label;
+  const sub = model.error || (app.controls.armed && reason) || choice.object_name;
+  ui.button(box, (reason ? '' : 'X   ') + label, () => model.start(choice, revision),
+    {id: 'act:' + key(choice) + ':' + revision, enabled: !reason, size: SIZE.sm, sub, align: 'left'});
+}
+
+function drawProgress(ui, box, model, state) {
   const {run, context, running} = model;
   if (!run) return;
   const tone = running ? 'primary' : run.state === 'succeeded' ? 'ok' : 'warn';
   const header = box.cutTop(42, 4);
   if (running) ui.button(header.cutRight(119, 8), 'CANCEL', () => model.cancel(run.id), {id: 'cancel:' + run.id, tone: 'warn', size: SIZE.sm});
+  else if (run.results?.length) ui.button(header.cutRight(131, 8), 'Results', () => {
+    state.results = state.results === run.id ? null : run.id;
+  }, {id: 'results:' + run.id, icon: state.results === run.id ? 'down' : 'chevron', size: SIZE.sm});
   detail(ui, header, run.name + '   /   ' + words(run.state).toUpperCase(), tone, SIZE.sm);
   box.cutTop(10, 7).cols(run.steps.length, 4).forEach((part, i) => {
     const done = i < run.step - 1 || (run.state === 'succeeded' && i < run.step);
@@ -151,97 +173,183 @@ function drawProgress(ui, box, model) {
     ui.ctx.fillRect(part.x, part.y, part.w, part.h);
   });
   const current = context.offers.find(o => sameStep(o, run.steps[run.step - 1]));
-  const message = [current?.label, run.detail].filter(Boolean).join('   /   ');
+  const action = run.steps[run.step - 1];
+  if (action && run.state !== 'succeeded') {
+    const item = context.objects?.find(o => o.target === action.target);
+    const label = title(action.verb) + ' · ' + (item?.name || current?.object_name || title(action.target));
+    detail(ui, box.cutTop(34, 5), 'Step ' + run.step + ' of ' + run.total + '   /   ' + label, tone, SIZE.sm);
+  }
+  const message = run.state === 'succeeded' && run.total > 1 && run.results?.length === run.total
+    ? 'All ' + run.total + ' actions confirmed' : model.cancelReason || run.detail;
   const style = {size: SIZE.xs, family: 'mono', maxLines: 4, lineHeight: 1.3, color: ui.tone(tone === 'warn' ? tone : 'fg')};
   const height = ui.wrap(message, box, {...style, measure: true});
   ui.wrap(message, box.cutTop(height, 12), style);
 }
 
-function drawNearby(ui, box, model) {
-  const {context, choice} = model;
-  const visible = model.choices;
-  const progress = model.running ? 'STEP ' + model.run.step + ' / ' + model.run.total : words(context.state).toUpperCase();
-  ui.heading(box.cutTop(34, 8), model.running ? 'Executing' : 'Nearby', progress);
+function drawResults(ui, box, model) {
+  const {run, context} = model;
+  ui.heading(box.cutTop(37, 8), 'Step results', run.results.length + ' / ' + run.total);
+  for (const [i, step] of run.steps.entries()) {
+    const offer = context.offers.find(o => sameStep(o, step)), result = run.results[i];
+    const attempted = i < run.step, row = box.cutTop(38, 4);
+    const status = result?.state === 'succeeded' ? 'Confirmed' : attempted ? 'Stopped' : 'Not run';
+    const tone = result?.state === 'succeeded' ? 'ok' : attempted ? 'warn' : 'muted';
+    detail(ui, row.cutRight(113, 6), status, tone);
+    detail(ui, row, (i + 1) + '   ' + title(step.verb) + '   ·   ' + (offer?.object_name || title(step.target)), 'fg', SIZE.sm);
+    if (attempted) lineWrap(ui, box, result?.detail || run.detail);
+  }
+  box.cutTop(12);
+}
+
+function drawNearby(ui, box, model, state, addToFlow) {
+  const {context, choice, focus, objects = [], run} = model;
   if (model.running) {
-    for (const [i, action] of model.run.steps.entries()) {
-      const offer = context.offers.find(item => sameStep(item, action)), active = i === model.run.step - 1;
+    ui.heading(box.cutTop(37, 10), 'In progress', run.step + ' / ' + run.total);
+    for (const [i, action] of run.steps.entries()) {
+      const offer = context.offers.find(item => sameStep(item, action)), active = i === run.step - 1;
       const row = box.cutTop(49, 5);
       detail(ui, row.cutLeft(46, 8), String(i + 1).padStart(2, '0'), active ? 'primary' : 'muted');
-      detail(ui, row, (offer?.label || words(action.verb)) + '   /   ' + (offer?.object_name || action.target),
-        active ? 'primary' : i < model.run.step - 1 ? 'ok' : 'muted', SIZE.sm);
+      detail(ui, row, title(action.verb) + '   ·   ' + (offer?.object_name || title(action.target)),
+        active ? 'primary' : i < run.step - 1 ? 'ok' : 'muted', SIZE.sm);
     }
     return;
   }
-  if (!visible.length) detail(ui, box.cutTop(45), 'No more actions at this position.');
-  for (const offer of visible) {
-    const selected = sameStep(choice, offer), row = box.cutTop(68, 7);
-    const reason = model.reason(offer, context.revision);
-    const button = row.cutRight(115, 10);
-    if (selected) ui.button(button, 'X   RUN', () => model.start(offer, context.revision),
-        {id: 'run:' + key(offer) + ':' + context.revision, enabled: !reason, on: !reason, size: SIZE.sm});
-    else ui.button(button, 'SELECT', () => model.choose(offer, context.revision), {id: 'choose:' + key(offer), size: SIZE.sm});
-    const label = offer.label + '   /   ' + offer.object_name;
-    const sub = [distance(offer), offer.reason || reason || 'Ready'].filter(Boolean).join('    ');
-    ui.button(row, label, () => model.choose(offer, context.revision), {id: 'focus:' + key(offer), sub, align: 'left', size: SIZE.sm,
-      tone: selected ? 'primary' : 'muted'});
-  }
-  const points = model.samples;
-  if (points.length > 1 && points.includes(choice)) {
-    box.cutTop(10);
-    const patch = sampleGrid(points).length > 1;
-    ui.heading(box.cutTop(32, 5), 'Select a spot', patch ? ', .  MOVE    SHIFT  DEPTH' : 'PREVIEW  /  ,  .');
-    drawSamples(ui, box.cutTop(patch ? 72 : 45, 6), points, choice, 'area:' + context.revision, o => model.choose(o, context.revision));
-    detail(ui, box.cutTop(32, 8), patch ? choice.label : points[0].label + '    →    ' + points.at(-1).label, 'fg');
-  }
-  const next = choice && groupOffers(context.offers.filter(o => o.requires.includes(choice.produces) && !sameStep(o, choice)));
-  if (next?.length) {
-    box.cutTop(14);
-    ui.heading(box.cutTop(34, 8), 'After ' + choice.label, 'RECHECK ON ARRIVAL');
-    for (const offer of next) {
-      const row = box.cutTop(37, 4);
-      detail(ui, row.cutRight(175, 8), offer.object_name, 'muted');
-      const count = regionSamples(context.offers, offer).length;
-      detail(ui, row, count > 1 ? words(offer.verb) + '   /   ' + count + ' spots' : offer.label, 'fg', SIZE.sm);
+  const selecting = objects.some(obj => model.choices.some(o => o.target === obj.target));
+  if (selecting) {
+    ui.heading(box.cutTop(35, 10), 'In the room', objects.length + ' objects');
+    let cells;
+    for (const [i, obj] of objects.entries()) {
+      if (!(i % 2)) cells = box.cutTop(73, 9).cols(2, 9);
+      const here = model.choices.filter(o => obj.target === o.target && !o.reason);
+      const selected = obj.target === (focus || choice)?.target;
+      const note = here.length ? here.map(o => title(o.verb)).join(' · ') : 'Inspect';
+      ui.button(cells[i % 2], obj.name, () => model.focusObject(selected ? null : obj.target, context.revision),
+        {id: 'object:' + obj.target + ':' + context.revision, align: 'left', size: SIZE.md, icon: 'scene',
+          on: selected, enabled: !model.stale && !model.pending, sub: distance(obj) + '  ' + note});
     }
+    if (focus?.hint) lineWrap(ui, box, focus.hint);
+  }
+  const visible = model.choices.filter(o => {
+    if (!selecting) return true;
+    if (focus) return o.target === focus.target;
+    return !objects.some(item => item.target === o.target) || o.target === (focus || choice)?.target;
+  });
+  const primary = visible.filter(o => !o.reason || sameStep(o, choice));
+  const others = visible.filter(o => !primary.includes(o));
+  ui.heading(box.cutTop(39, 9), 'Actions', primary.length + ' here');
+  for (const offer of primary) {
+    const selected = sameStep(choice, offer), row = box.cutTop(67, 8);
+    const reason = model.reason(offer, context.revision);
+    const button = row.cutRight(122, 10);
+    if (selected) ui.button(button, 'Run', () => model.start(offer, context.revision),
+      {id: 'run:' + key(offer) + ':' + context.revision, enabled: !reason, size: SIZE.sm, icon: 'play'});
+    else ui.button(button, 'Select', () => model.choose(offer, context.revision),
+      {id: 'choose:' + key(offer), size: SIZE.sm, enabled: !model.stale});
+    if (selected && addToFlow) ui.button(row.cutRight(113, 9), 'Add', addToFlow,
+      {id: 'add:' + key(offer) + ':' + context.revision, icon: 'plus', size: SIZE.sm});
+    ui.button(row, offer.label, () => model.choose(offer, context.revision), {
+      id: 'focus:' + key(offer), sub: [offer.object_name, (selected && reason) || distance(offer)].filter(Boolean).join(' · '),
+      align: 'left', size: SIZE.md, tone: selected ? 'primary' : 'muted',
+    });
+  }
+  if (choice?.reason) lineWrap(ui, box, choice.reason, 'warn');
+  if (model.samples.length > 1 && model.samples.includes(choice))
+    drawSamples(ui, box.cutTop(82, 10), model.samples, choice, 'area:' + context.revision, o => model.choose(o, context.revision));
+  if (others.length) {
+    ui.button(box.cutTop(49, 8), 'Unavailable · ' + others.length, () => { state.blocked = !state.blocked; },
+      {id: 'unavailable', icon: state.blocked ? 'down' : 'chevron', align: 'left', tone: 'muted', size: SIZE.sm});
+    if (state.blocked || !primary.length) for (const o of others) lineWrap(ui, box, o.label + ' · ' + o.reason);
+  }
+  ui.button(box.cutTop(49, 8), 'Observation details', () => { state.evidence = !state.evidence; },
+    {id: 'evidence', icon: state.evidence ? 'down' : 'chevron', align: 'left', tone: 'muted', size: SIZE.sm});
+  if (state.evidence) {
+    lineWrap(ui, box, context.detail);
+    if (context.candidate_name) lineWrap(ui, box, [context.candidate_name, context.candidate_sha256?.slice(0, 12)].filter(Boolean).join(' · '));
   }
 }
 
-function drawSaved(ui, box, model, edit, retarget) {
+function lineWrap(ui, box, message, tone = 'muted') {
+  if (!message) return;
+  const opts = {color: ui.tone(tone), size: SIZE.sm, maxLines: 4};
+  const height = ui.wrap(message, box, {...opts, measure: true});
+  ui.wrap(message, box.cutTop(height, 10), opts);
+}
+
+function drawSaved(ui, box, model, edit, retarget, state) {
   const {context, menu} = model;
-  ui.heading(box.cutTop(34, 9), 'Saved routines', String(menu.routines.length));
-  if (!menu.routines.length) detail(ui, box.cutTop(37), 'Use Build to save a sequence on this robot.');
+  if (!menu.routines.length) {
+    lineWrap(ui, box, 'Save a flow in Build to run it here.');
+    return;
+  }
   let other = false;
-  for (const {routine, chain, reason} of nearbyRoutines(context.offers, menu.routines)) {
+  const list = nearbyRoutines(context.offers, menu.routines);
+  for (const {routine, chain, reason} of list) {
     if (reason && !other) {
-      ui.heading(box.cutTop(34, 9), 'Other targets', 'REVIEW TO REUSE');
+      const count = list.filter(entry => entry.reason).length;
+      ui.button(box.cutTop(51, 12), 'Other routines · ' + count, () => { state.other = !state.other; },
+        {id: 'other-routines', icon: state.other ? 'down' : 'chevron', align: 'left', tone: 'muted', size: SIZE.sm});
+      if (!state.other) break;
       other = true;
     }
-    const blocked = reason || model.reason(chain[0], context.revision), row = box.cutTop(62, 4);
-    ui.button(row.cutRight(114, 9), 'RUN', () => model.start(chain[0], context.revision, routine),
-      {id: 'routine:' + routine.id + ':' + context.revision, enabled: !blocked, tone: 'ok', size: SIZE.sm, icon: 'play'});
-    if (bindingPreview(context.offers, routine.steps))
-      ui.button(row.cutRight(127, 8), 'TARGETS', () => retarget(routine, context.revision),
-        {id: 'retarget:' + routine.id, size: SIZE.xs});
-    ui.button(row, routine.name, () => edit(routine), {id: 'edit:' + routine.id, size: SIZE.sm, align: 'left',
-      sub: routine.id.slice(0, 7) + '    ' + routine.steps.length + ' steps    Edit a copy'});
-    if (chain.length) detail(ui, box.cutTop(28), chain.map(o => o.label).join('  →  '), 'fg');
-    if (blocked) detail(ui, box.cutTop(25), blocked, 'warn');
-    box.cutTop(11);
+    const row = box.cutTop(74, 7);
+    const canReview = routine.for_each ? !!routine.resolved : !!bindingPreview(context.offers, routine.steps);
+    ui.button(row.cutRight(125, 9), 'Review', () => retarget(routine, context.revision),
+      {id: 'retarget:' + routine.id, enabled: canReview, size: SIZE.sm, icon: 'chevron'});
+    const summary = routine.steps.map(s => title(s.verb)).join(' → ');
+    ui.button(row, routine.name, () => edit(routine), {
+      id: 'edit:' + routine.id, size: SIZE.md, align: 'left', icon: 'grid',
+      sub: (routine.for_each ? 'For each · ' : '') + summary,
+    });
+    if (reason) lineWrap(ui, box, reason);
+    else if (chain.length) lineWrap(ui, box, routine.for_each ? chain.filter((_, i) => i % routine.steps.length === 0)
+      .map(o => o.object_name).join(' · ') + '   /   ' + chain.length + (chain.length === 1 ? ' action' : ' actions')
+      : chain.map(o => o.object_name).filter((v, i, a) => !i || v !== a[i - 1]).join(' → '));
   }
+}
+
+// Review the exact expansion the backend offered. Never run a changing
+// collection from a button whose membership differs from the one pressed.
+function drawLoopReview(ui, box, model, review, close, edit) {
+  const {routine, revision, owner} = review;
+  const head = box.cutTop(54, 14);
+  ui.button(head.cutRight(115, 10), 'Back', close, {id: 'back', icon: 'back', size: SIZE.sm});
+  detail(ui, head, routine.name, 'fg', SIZE.md);
+  const current = model.menu.routines.find(r => r.id === routine.id);
+  if (model.provider !== owner || model.context.revision !== revision || !current?.resolved ||
+      current.resolved.length !== routine.resolved.length || current.resolved.some((s, i) => !sameStep(s, routine.resolved[i]))) {
+    lineWrap(ui, box, 'The selection changed. Review the objects again.', 'warn'); return;
+  }
+  const {chain, reason} = preview(model.context.offers, routine.resolved);
+  const blocked = reason || model.reason(chain[0], revision);
+  ui.heading(box.cutTop(39, 8), 'For each item', chain.length + ' actions');
+  for (const [i, offer] of chain.entries()) {
+    const row = box.cutTop(48, 3);
+    detail(ui, row.cutLeft(52), String(i + 1).padStart(2, '0'), 'primary', SIZE.md);
+    detail(ui, row, title(offer.verb) + '   ·   ' + offer.object_name, 'fg', SIZE.sm);
+    if (review.details && offer.method) lineWrap(ui, box, offer.method);
+  }
+  if (chain.some(o => o.method)) ui.button(box.cutTop(46, 12), 'How the robot will do it',
+    () => { review.details = !review.details; }, {id: 'review-details', size: SIZE.sm,
+      icon: review.details ? 'down' : 'chevron', align: 'left', tone: 'muted'});
+  if (blocked) lineWrap(ui, box, blocked, 'warn');
+  const [copy, run] = box.cutTop(61, 8).cols(2, 10);
+  ui.button(copy, 'Edit a copy', () => edit(routine), {id: 'copy-binding', size: SIZE.sm});
+  ui.button(run, 'Run once', () => { close(); void model.start(chain[0], revision, routine); },
+    {id: 'run-bound:' + routine.id + ':' + revision, icon: 'play', enabled: !blocked, tone: 'ok', size: SIZE.md});
 }
 
 function drawTargets(ui, box, model, review, close, edit) {
   const {routine, revision, owner, selected} = review;
   const header = box.cutTop(52, 10);
-  ui.button(header.cutRight(112, 8), 'BACK', close, {id: 'back', size: SIZE.sm});
-  ui.heading(header, routine.name, routine.id.slice(0, 7));
+  ui.button(header.cutRight(112, 8), 'Back', close, {id: 'back', icon: 'back', size: SIZE.sm});
+  detail(ui, header, routine.name, 'fg', SIZE.md);
   const {context} = model;
   const plan = owner === model.provider && revision === context.revision
     && model.menu.routines.some(r => r.id === routine.id)
     && bindingPreview(context.offers, routine.steps, selected);
   if (!plan) { detail(ui, box.cutTop(40), 'Targets changed. Reopen this routine.', 'warn'); return; }
   const {chain, options, complete} = plan;
-  detail(ui, box.cutTop(34, 8), 'Review this run. The saved version stays unchanged.');
+  lineWrap(ui, box, 'Changes here apply to this run only.');
   for (let i = 0; i < routine.steps.length; i++) {
     const item = chain[i], row = box.cutTop(49, 5);
     const choose = o => { review.selected = [...chain.slice(0, i).map(step), step(o)]; };
@@ -259,9 +367,10 @@ function drawTargets(ui, box, model, review, close, edit) {
     }
     const alternatives = groupOffers(options[i], item);
     if (alternatives.length > 1)
-      ui.button(row.cutRight(112, 7), 'CHANGE', () => choose(alternatives[(alternatives.indexOf(item) + 1) % alternatives.length]),
+      ui.button(row.cutRight(112, 7), 'Change', () => choose(alternatives[(alternatives.indexOf(item) + 1) % alternatives.length]),
         {id: 'change:' + i, size: SIZE.xs});
-    detail(ui, row, item.label + '   /   ' + item.object_name, sameStep(item, routine.steps[i]) ? 'fg' : 'primary', SIZE.sm);
+    detail(ui, row, item.label + '   ·   ' + item.object_name, sameStep(item, routine.steps[i]) ? 'fg' : 'primary', SIZE.sm);
+    if (review.details && item.method) lineWrap(ui, box, item.method);
     const points = regionSamples(options[i], item);
     if (points.length > 1) {
       const area = box.cutTop(50, 8);
@@ -270,58 +379,16 @@ function drawTargets(ui, box, model, review, close, edit) {
     }
   }
   if (!complete) return;
+  if (chain.some(o => o.method)) ui.button(box.cutTop(46, 12), 'How the robot will do it',
+    () => { review.details = !review.details; }, {id: 'review-details', size: SIZE.sm,
+      icon: review.details ? 'down' : 'chevron', align: 'left', tone: 'muted'});
   const adapted = {...routine, steps: chain.map(step)};
   const blocked = model.reason(chain[0], revision);
   const buttons = box.cutTop(68, 8);
-  ui.button(buttons.cutLeft(169, 10), 'EDIT COPY', () => edit(adapted), {id: 'copy-binding', size: SIZE.sm});
-  ui.button(buttons, 'RUN ONCE', () => { close(); void model.start(chain[0], revision, adapted); },
+  ui.button(buttons.cutLeft(169, 10), 'Edit a copy', () => edit(adapted), {id: 'copy-binding', size: SIZE.sm});
+  ui.button(buttons, 'Run once', () => { close(); void model.start(chain[0], revision, adapted); },
     {id: 'run-bound:' + routine.id + ':' + revision, icon: 'play', enabled: !blocked, tone: 'ok', size: SIZE.sm});
   detail(ui, box.cutTop(38), blocked || 'Checks conditions again before each step.', blocked ? 'warn' : 'muted');
-}
-
-function drawDraftHeader(ui, box, model, draft, save) {
-  const {steps} = draft, {reason} = preview(model.context.offers, steps);
-  const title = box.cutTop(56, 9);
-  const enabled = !reason && !model.stale && steps.length && draft.name.trim() && !draft.saving && !draft.saved;
-  ui.button(title.cutRight(165, 8), draft.saving ? 'Saving…' : draft.saved ? 'SAVED' : 'SAVE', save,
-    {id: 'save', enabled: !!enabled, on: !!enabled, sub: draft.saved?.slice(0, 7) || 'No motion', size: SIZE.sm});
-  ui.button(title.cutRight(123, 8), 'CLEAR', () => { steps.length = 0; draft.name = ''; draft.saved = ''; },
-    {id: 'clear', tone: 'muted', enabled: !draft.saving, size: SIZE.sm});
-  ui.field(title, draft.name, {id: 'name', placeholder: 'Routine name', onInput: text => { draft.name = text; draft.saved = ''; }});
-}
-
-function drawBuilder(ui, box, model, draft) {
-  const {steps} = draft, {chain, next, reason} = preview(model.context.offers, steps);
-  ui.heading(box.cutTop(30, 8), 'Order', steps.length + ' / 16');
-  if (!steps.length) detail(ui, box.cutTop(42, 8), 'Pick a starting action from the list below.');
-  for (let i = 0; i < steps.length; i++) {
-    const item = chain[i], row = box.cutTop(50, 6), options = model.context.offers.filter(o =>
-      item && o.verb === item.verb && o.produces === item.produces && o.requires.some(state => item.requires.includes(state))
-      && (i === 0 || o.requires.includes(chain[i - 1]?.produces)));
-    if (i === steps.length - 1) ui.button(row.cutRight(68, 8), '', () => { steps.pop(); draft.saved = ''; },
-      {id: 'undo', icon: 'minus', size: SIZE.sm, enabled: !draft.saving});
-    const number = row.cutLeft(49, 5);
-    detail(ui, number, String(i + 1).padStart(2, '0'), 'primary', SIZE.md);
-    const alternatives = groupOffers(options, item);
-    const change = o => { if (!draft.saving) { steps[i] = step(o); draft.saved = ''; } };
-    if (alternatives.length > 1) ui.button(row.cutRight(112, 10), 'TARGET', () =>
-      change(alternatives[(alternatives.indexOf(item) + 1) % alternatives.length]),
-      {id: 'target:' + i, size: SIZE.xs, enabled: !draft.saving});
-    const points = regionSamples(options, item);
-    if (points.length > 1) {
-      const area = box.cutTop(50, 8);
-      detail(ui, area.cutLeft(130, 10), 'Drag spot');
-      drawSamples(ui, area, points, item, 'spot:' + i, change, false);
-    }
-    detail(ui, row, item ? item.label + '  /  ' + item.object_name : key(steps[i]), item ? 'fg' : 'warn', SIZE.sm);
-  }
-  if (reason) detail(ui, box.cutTop(30), reason, 'warn');
-  if (next.length) ui.heading(box.cutTop(37, 8), steps.length ? 'Then' : 'Start with');
-  for (const offer of groupOffers(next)) {
-    const label = regionSamples(next, offer).length > 1 ? words(offer.verb) + ' at a spot' : offer.label;
-    ui.button(box.cutTop(55, 6), label + '    /    ' + offer.object_name,
-      () => { steps.push(step(offer)); draft.saved = ''; }, {id: 'add:' + key(offer), size: SIZE.sm, align: 'left', icon: 'plus', enabled: !draft.saving});
-  }
 }
 
 export function openActions(app, choices = null) {
@@ -331,24 +398,44 @@ export function openActions(app, choices = null) {
     return;
   }
   const model = app.controls.contextual;
-  let tab = 'now', draft = {name: '', steps: []}, review = null, owner = model.provider;
-  const edit = routine => { review = null; draft = {name: routine.name, steps: routine.steps.map(step)}; tab = 'build'; };
+  let tab = 'build', draft = {name: '', steps: []}, review = null, owner = model.provider;
+  const info = {};
+  const edit = routine => {
+    review = null; draft = {name: routine.name, steps: routine.steps.map(step), for_each: routine.for_each}; tab = 'build';
+    model.emit?.();
+  };
   if (choices) edit({name: '', steps: choices});
   const retarget = (routine, revision) => {
+    tab = 'saved';
+    if (routine.for_each) {
+      review = {routine, revision, owner: model.provider};
+      return;
+    }
     const plan = bindingPreview(model.context.offers, routine.steps);
     if (plan) review = {routine, revision, owner: model.provider, selected: plan.chain.map(step)};
   };
+  const appendChoice = () => {
+    const {context, choice} = model;
+    if (!choice || draft.for_each || draft.saving || model.stale || model.running || model.pending) return null;
+    if (draftPlan(context, {steps: [...draft.steps, step(choice)]}).reason) return null;
+    return () => {
+      if (model.stale || model.pending || model.running || model.context?.revision !== context.revision ||
+          !sameStep(model.choice, choice)) return;
+      addOption(draft, {offer: choice, steps: [step(choice)]});
+      tab = 'build'; model.emit();
+    };
+  };
   const save = async () => {
     const original = draft, name = original.name.trim();
-    if (owner !== model.provider || draft.saving || !name || !draft.steps.length || preview(model.context.offers, draft.steps).reason) return;
+    if (owner !== model.provider || draft.saving || !name || !draft.steps.length || model.stale || draftPlan(model.context, draft).reason) return;
     original.saving = true;
-    const result = await model.save(name, original.steps);
+    const result = await model.save(name, original.steps, original.for_each);
     original.saving = false;
-    if (result && draft === original && name === draft.name.trim()) { original.saved = result.id; app.toast('Saved ' + result.name + ' · ' + result.id.slice(0, 7), 'ok'); }
+    if (result && draft === original && name === draft.name.trim()) { original.saved = result.id; app.toast('Saved ' + result.name, 'ok'); }
     panel.invalidate();
   };
   const panel = app.panel({
-    id: PANEL, title: 'Routines', glyph: 'grid', width: 0.45, height: app.dock.sideHeight(0.61), onClose: () => app.dock.close(PANEL),
+    id: PANEL, title: 'Routines', glyph: 'grid', width: 0.43, height: Math.min(0.59, app.dock.sideHeight()), onClose: () => app.dock.close(PANEL),
     draw(ui, content) {
       const context = model.context;
       if (model.provider !== owner) {
@@ -358,18 +445,14 @@ export function openActions(app, choices = null) {
       if (model.providers.length > 1) ui.chips(content.cutTop(45, 10), model.providers.map(p => [p.module.id, p.module.id]),
         model.provider.module.id, id => model.selectProvider(model.providers.find(p => p.module.id === id)), {id: 'provider', size: SIZE.xs});
       if (!context) { ui.empty(content, model.problem || 'Waiting for observations…'); return; }
-      ui.chips(content.cutTop(46, 12), [['now', 'ACTIONS'], ['saved', 'SAVED ' + model.menu.routines.length], ['build', 'BUILD']],
-        tab, value => { tab = value; }, {id: 'view', size: SIZE.sm});
+      ui.chips(content.cutTop(52, 16), [['build', 'Build'], ['now', 'Objects'], ['saved', 'Saved  ' + model.menu.routines.length]],
+        tab, value => { tab = value; review = null; model.emit?.(); }, {id: 'view', size: SIZE.md});
       const problem = model.error || model.problem || (model.stale ? 'Observation expired' : '');
-      detail(ui, content.cutTop(30, 5), problem || context.detail, problem ? 'warn' : 'fg');
-      if (context.candidate_sha256) {
-        const version = context.candidate_sha256.slice(0, 12);
-        detail(ui, content.cutTop(28, 4), 'Candidate   ' + (context.candidate_name || 'current') + '   /   ' + version);
-      }
-      if (model.run && (model.running || tab === 'now')) drawProgress(ui, content, model);
-      if (tab === 'build') drawDraftHeader(ui, content, model, draft, save);
+      if (problem) lineWrap(ui, content, problem, 'warn');
+      if (model.run && (model.running || tab === 'now' || (tab === 'saved' && !review))) drawProgress(ui, content, model, info);
+      if (tab === 'build') draftHeader(ui, content, model, draft, save, r => retarget(r, context.revision));
       const recent = model.recent;
-      if (tab !== 'saved' && !draft.steps.length && !model.stale && !model.running && !model.pending && recent.length) {
+      if (tab === 'build' && !draft.steps.length && !draft.for_each && !model.stale && !model.running && !model.pending && recent.length) {
         const {chain, reason} = preview(context.offers, recent);
         if (!reason) ui.button(content.cutTop(66, 10), 'Use last ' + recent.length + (recent.length === 1 ? ' action' : ' actions'), () => {
           if (recent === model.recent && !draft.steps.length && !model.stale && !model.running && !model.pending)
@@ -378,14 +461,48 @@ export function openActions(app, choices = null) {
       }
       ui.scroll(content, tab === 'saved' && review ? 'targets' : tab, box => {
         const start = box.y;
-        if (tab === 'now') drawNearby(ui, box, model);
-        if (tab === 'saved' && review) drawTargets(ui, box, model, review, () => { review = null; }, edit);
-        else if (tab === 'saved') drawSaved(ui, box, model, edit, retarget);
-        if (tab === 'build') drawBuilder(ui, box, model, draft);
+        if (tab !== 'build' && !review && !model.running && model.run && info.results === model.run.id)
+          drawResults(ui, box, model);
+        if (tab === 'now' || model.running && tab === 'saved') drawNearby(ui, box, model, info, appendChoice());
+        else if (tab === 'saved' && review?.routine.for_each) drawLoopReview(ui, box, model, review, () => { review = null; }, edit);
+        else if (tab === 'saved' && review) drawTargets(ui, box, model, review, () => { review = null; }, edit);
+        else if (tab === 'saved') drawSaved(ui, box, model, edit, retarget, info);
+        if (tab === 'build') drawBuilder(ui, box, model, draft, drawSamples);
         return box.y - start;
       });
     },
   });
   observe(app, panel);
-  return app.dock.open(panel, 'left');
+  const editor = model.editor = {
+    get active() { return tab !== 'now' && !panel.closing; },
+    objects() { tab = 'now'; review = null; model.emit(); },
+    // Future destinations are arguments to the draft, even if a different
+    // action happens to be live at the same coordinates.
+    get targets() {
+      if (tab !== 'build' || !draft.picking || draft.saving || draft.for_each || panel.closing ||
+          owner !== model.provider || !model.context || model.stale) return null;
+      const {context} = model;
+      if (this.cache?.context !== context || this.cache.steps !== draft.steps || this.cache.verb !== draft.picking) {
+        const options = objectOptions(draftPlan(context, draft), draft.picking);
+        const targets = options.filter(o => o.offer.position).map(({offer}) => ({
+          ...offer, draft: draft.steps, object: context.objects?.some(o => o.target === offer.target),
+        }));
+        this.cache = {context, steps: draft.steps, verb: draft.picking, targets, options};
+      }
+      return this.cache.targets;
+    },
+    select(marker, revision) {
+      if (model.pending || model.running || revision !== model.context?.revision ||
+          marker.draft !== draft.steps || !this.targets?.some(o => sameStep(o, marker))) return;
+      const option = this.cache.options.find(o => sameStep(o.offer, marker));
+      addOption(draft, option);
+      model.emit();
+    },
+  };
+  panel.signal.addEventListener('abort', () => {
+    if (model.editor === editor) { model.editor = null; model.emit?.(); }
+  }, {once: true});
+  const opened = app.dock.open(panel, 'left');
+  model.emit?.();
+  return opened;
 }

@@ -26,6 +26,11 @@ export function actionProviders(modules) {
 export const sameStep = (a, b) => !!a && !!b && a.verb === b.verb && a.target === b.target;
 const validStep = s => typeof s?.verb === 'string' && typeof s.target === 'string';
 const validSteps = steps => Array.isArray(steps) && steps.length > 0 && steps.length <= 16 && steps.every(validStep);
+const validRoutine = r => r?.id && r.name && validSteps(r.steps) && ((r.version === 1 && r.for_each == null && r.resolved == null) ||
+  (r.version === 2 && typeof r.for_each === 'string' && r.for_each &&
+    ((validSteps(r.resolved) && r.resolved.length % r.steps.length === 0 &&
+      r.resolved.every((s, i) => s.verb === r.steps[i % r.steps.length].verb)) ||
+     (typeof r.reason === 'string' && r.reason && r.resolved == null))));
 
 const coords = (value, n) => Array.isArray(value) && value.length === n && value.every(Number.isFinite);
 function validGeometry(offer) {
@@ -96,9 +101,10 @@ export function sceneChoices(choices, focus) {
   const visible = [];
   for (const offer of choices) {
     if (offer.reason || sameStep(offer, focus) || !coords(offer.position, 3)) continue;
-    // Keep stacked choices (e.g. pick and inspect) in the deck.
+    // Keep stacked choices (e.g. pick and inspect) together. Distinct
+    // destinations for one verb can be closer than two work areas.
     if ([focus, ...visible].some(other =>
-      Math.hypot(...offer.position.map((v, i) => v - other.position[i])) < 0.1)) continue;
+      Math.hypot(...offer.position.map((v, i) => v - other.position[i])) < (offer.verb === other.verb ? 0.065 : 0.1))) continue;
     visible.push(offer);
     if (visible.length === 8) break;
   }
@@ -111,13 +117,27 @@ export function readMenu(data) {
   if (menu.error) throw Error(String(menu.error));
   if (menu.menu_time_ms !== undefined && (!Number.isSafeInteger(menu.menu_time_ms) || menu.menu_time_ms < 0))
     throw Error('Invalid menu time');
+  const objects = c?.objects ?? [];
+  if (!Array.isArray(objects) || !objects.every(o => o?.target && typeof o.target === 'string'
+      && typeof o.name === 'string' && coords(o.position, 3) && Number.isFinite(o.distance_m) && o.distance_m >= 0
+      && (o.collection == null || typeof o.collection === 'string')
+      && (o.hint == null || typeof o.hint === 'string')
+      && (o.destinations == null || (typeof o.destinations === 'object' && !Array.isArray(o.destinations)
+        && Object.values(o.destinations).every(v => typeof v === 'string'))))
+      || new Set(objects.map(o => o.target)).size !== objects.length) throw Error('Invalid observed objects');
   if (!c?.revision || typeof c.state !== 'string' || !Array.isArray(c.offers)
       || !c.offers.every(o => validStep(o) && validGeometry(o) && Array.isArray(o.requires) && o.requires.length
+        && (o.via == null || validStep(o.via)) && (o.method == null || typeof o.method === 'string')
         && o.requires.every(v => typeof v === 'string')
         && [o.label, o.object_name, o.produces].every(v => typeof v === 'string'))
-      || !Array.isArray(menu.routines) || !menu.routines.every(r => r?.version === 1 && r.id && r.name && validSteps(r.steps))
+      || !Array.isArray(menu.routines) || !menu.routines.every(validRoutine)
       || (menu.run && (!menu.run.id || !validSteps(menu.run.steps)))) throw Error('Invalid action menu');
   if (new Set(c.offers.map(o => o.verb + ':' + o.target)).size !== c.offers.length) throw Error('Ambiguous action targets');
+  const results = menu.run?.results;
+  if (results != null && (!Array.isArray(results) || results.length > menu.run.step ||
+      results.some((r, i) => !r?.id || !sameStep(r.action, menu.run.steps[i]) ||
+        typeof r.detail !== 'string' || !['succeeded','cancelled','failed'].includes(r.state))))
+    throw Error('Invalid step results');
   return menu;
 }
 
@@ -138,7 +158,9 @@ export function preview(offers, steps) {
 // Keep compatible routines together without moving a button under a pointer
 // as reach or contact changes. Starting still checks the exact target and revision.
 export function nearbyRoutines(offers, routines) {
-  return routines.map(routine => ({routine, ...preview(offers, routine.steps)}))
+  return routines.map(routine => ({routine, ...(routine.for_each && !routine.resolved
+    ? {chain: [], reason: routine.reason || 'No matching objects'}
+    : preview(offers, routine.resolved || routine.steps))}))
     .sort((a, b) => Number(!!a.reason) - Number(!!b.reason));
 }
 
@@ -170,6 +192,7 @@ export class ContextActions extends EventTarget {
     this.controls = controls; this.app = controls.app;
     this.providers = []; this.provider = null; this.subscription = null;
     this.menu = null; this.received = -Infinity; this.selected = null;
+    this.focusId = null; this.editor = null; this.interruption = null;
     this.problem = null; this.error = null; this.pending = null; this.owned = null;
     this.recent = []; this.receipts = [];
     controls.addEventListener('drive', () => {
@@ -177,8 +200,8 @@ export class ContextActions extends EventTarget {
       this.breakSequence();
       // Driving leaves the previous stance. Let the provider show where
       // to line up next, even if the same work area stays in view.
-      if (this.selected && !this.running && !this.pending) {
-        this.selected = null;
+      if ((this.selected || this.focusId) && !this.running && !this.pending) {
+        this.selected = this.focusId = null;
         this.emit();
       }
     });
@@ -190,6 +213,11 @@ export class ContextActions extends EventTarget {
   get context() { return this.menu?.context; }
   get run() { return this.menu?.run; }
   get running() { return this.run?.state === 'running'; }
+  get authoring() { return !!this.editor?.active; }
+  get cancelReason() {
+    return this.run?.state === 'cancelled' && this.interruption?.id === this.run.id
+      ? this.interruption.reason : null;
+  }
   get inspecting() { return this.app.replay?.active || this.app.scenes?.active; }
   get stale() { return !this.menu || !!this.problem || performance.now() - this.received > 1200; }
   // A stale result can remain on the menu at the start of the next run.
@@ -221,6 +249,8 @@ export class ContextActions extends EventTarget {
   }
 
   get options() { return this.context?.offers.filter(o => o.requires.includes(this.context.state)) || []; }
+  get objects() { return this.context?.objects ?? []; }
+  get focus() { return this.objects.find(obj => obj.target === this.focusId); }
   get choices() { return groupOffers(this.options, this.selected); }
   get samples() { return regionSamples(this.options, this.choice); }
   // Other things the provider can do with this exact object. A target
@@ -238,24 +268,49 @@ export class ContextActions extends EventTarget {
   get choice() {
     const options = this.choices;
     if (this.selected) return options.find(o => sameStep(o, this.selected)) || this.selected;
-    return options.find(o => !o.reason) || options[0];
+    if (this.focusId) {
+      if (!this.focus) return null;
+      const actions = options.filter(o => o.target === this.focusId);
+      return actions.find(o => !o.reason && o.verb === 'pick') || actions.find(o => !o.reason) || actions[0];
+    }
+    // A provider can report many objects outside its working area. Never
+    // turn the first rejection into a permanent instruction to the operator.
+    const first = options.find(o => !o.reason);
+    if (first && this.objects.some(obj => obj.target === first.target))
+      return options.find(o => !o.reason && o.target === first.target && o.verb === 'pick') || first;
+    return first || (this.objects.length ? null : options[0]);
+  }
+
+  focusObject(target, revision) {
+    if (this.pending || this.running || this.stale || revision !== this.context?.revision) return;
+    if (target && !this.objects.some(o => o.target === target)) return;
+    this.selected = this.error = null;
+    this.focusId = target;
+    this.emit();
   }
 
   discover(modules) {
     const {blueprint} = this.app;
     this.providers = actionProviders(modules);
     const previous = this.runId === blueprint.runId && this.providers.find(p => p.module.id === this.provider?.module.id);
-    if (previous && previous.port.key === this.provider.port.key) { this.provider = previous; return; }
+    // A routine, its review and pressed scene targets are bound to a provider.
+    // Refreshing metadata for the same endpoint must not drop an open draft.
+    if (previous && previous.port.key === this.provider.port.key) {
+      Object.assign(this.provider, previous);
+      this.providers[this.providers.indexOf(previous)] = this.provider;
+      return;
+    }
     if (this.runId !== blueprint.runId) this.owned = null;
     this.runId = blueprint.runId;
     this.selectProvider(this.providers[0] || null);
   }
 
   selectProvider(provider) {
-    this.disarm();
+    this.disarm('Action provider changed');
+    this.interruption = null;
     this.breakSequence();
     this.subscription?.close(); this.subscription = null;
-    this.provider = provider; this.menu = this.problem = this.error = this.selected = this.owned = this.pending = null;
+    this.provider = provider; this.menu = this.problem = this.error = this.selected = this.focusId = this.owned = this.pending = null;
     this.listen();
   }
 
@@ -277,6 +332,7 @@ export class ContextActions extends EventTarget {
             else if (!this.owned || this.owned.id !== menu.run?.id) this.breakSequence();
             if (this.owned && this.run?.id === this.owned.id) this.owned = null;
           }
+          if (this.context?.state !== menu.context.state || menu.run?.state === 'running') this.focusId = null;
           if (this.context?.revision !== menu.context.revision || this.context?.state !== menu.context.state)
             this.selected = this.error = null;
           const finished = this.running && this.run.id === menu.run?.id && menu.run.state !== 'running';
@@ -306,7 +362,7 @@ export class ContextActions extends EventTarget {
     if (this.pending || this.running || this.stale || revision !== this.context?.revision) return;
     const current = this.options.find(item => sameStep(item, offer));
     if (!current) return;
-    this.selected = current; this.error = null; this.emit();
+    this.selected = current; this.focusId = this.error = null; this.emit();
   }
 
   nudge(direction, depth = false) {
@@ -404,7 +460,7 @@ export class ContextActions extends EventTarget {
     this.error = null; this.emit();
     const receipt = token.requestId ? {request_id: token.requestId, menu_time_ms: menuTime} : {};
     const id = routine
-      ? await this.send('run_routine', {routine_id: routine.id, targets: routine.steps.map(s => s.target), revision, ...receipt}, token)
+      ? await this.send('run_routine', {routine_id: routine.id, targets: (routine.resolved || routine.steps).map(s => s.target), revision, ...receipt}, token)
       : await this.send('run_action', {verb: offer.verb, target: offer.target, revision, ...receipt}, token);
     if (token.accepted || token.uncertain) return;
     if (id) this.accept(token, id);
@@ -417,6 +473,7 @@ export class ContextActions extends EventTarget {
     if (this.pending === token) this.pending = null;
     if (token.runId !== this.runId) return;
     if (token.cancelled || !this.controls.armed || token.module !== this.provider?.module.id) {
+      if (token.cancelReason) this.interruption = {id, reason: token.cancelReason};
       if (this.run?.id !== id || this.running)
         void this.send('cancel_run', {run_id: id}, {module: token.module, runId: token.runId});
       return;
@@ -426,11 +483,11 @@ export class ContextActions extends EventTarget {
     this.finishStep();
   }
 
-  async save(name, steps) {
+  async save(name, steps, collection = null) {
     if (!this.provider || this.stale || this.runId !== this.app.blueprint.runId) return null;
     const token = {module: this.provider.module.id, runId: this.runId};
     this.error = null;
-    const result = await this.send('save_routine', {name, steps}, token);
+    const result = await this.send('save_routine', {name, steps, ...(collection ? {for_each: collection} : {})}, token);
     return token.runId === this.runId && token.module === this.provider?.module.id ? result : null;
   }
 
@@ -439,10 +496,16 @@ export class ContextActions extends EventTarget {
     return this.send('cancel_run', {run_id: id}, {module: this.provider.module.id, runId: this.runId});
   }
 
-  disarm() {
+  disarm(reason = 'Inputs disarmed') {
     if (this.pending || this.owned) this.breakSequence();
-    if (this.pending) this.pending.cancelled = true;
-    if (this.owned) void this.cancel(this.owned.id);
+    if (this.pending && !this.pending.cancelled) {
+      this.pending.cancelled = true;
+      this.pending.cancelReason = reason;
+    }
+    if (this.owned) {
+      this.interruption = {id: this.owned.id, reason};
+      void this.cancel(this.owned.id);
+    }
     this.owned = null;
   }
 }

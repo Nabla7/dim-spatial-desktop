@@ -9,7 +9,7 @@ import {gateway} from './gateway.js';
 import {MotionSpeeds} from './motion-speeds.js';
 import {XRControls} from './xr-controls.js';
 import {ArmHome} from './arm-home.js';
-import {ContextActions} from './context-actions.js';
+import {ContextActions, sameStep} from './context-actions.js';
 import {TaskControls} from './task-controls.js';
 import {rankDriveTargets} from './drive-routing.js';
 import {navigationTargets, navigationFrame} from './navigation.js';
@@ -63,11 +63,11 @@ export class Controls extends EventTarget {
     addEventListener('keydown', event => this.key(event, true));
     addEventListener('keyup', event => this.key(event, false));
     addEventListener('blur', () => { this.held.clear(); this.keys(); });
-    addEventListener('pagehide', () => this.disarm());
+    addEventListener('pagehide', () => this.disarm('Desktop page closed'));
     document.addEventListener('visibilitychange', () => {
       // A background tab must give up its held pad/sticks and lease. XR has its own session
       // visibility handler: its canvas may be presented while the desktop document is hidden.
-      if (document.visibilityState === 'hidden' && !this.app.xr?.presenting) this.disarm();
+      if (document.visibilityState === 'hidden' && !this.app.xr?.presenting) this.disarm('Desktop was hidden');
     });
     this.discover();
   }
@@ -122,7 +122,7 @@ export class Controls extends EventTarget {
       if (name && value && required.length === 2) this.joints.push(keep({kind: 'rpc', key: `rpc:${module.id}.${rpc.name}`, label: `${rpc.name}()`, module, rpc, nameParam: name.name, valueParam: value.name, readers: [module.name], writers: []}));
     }
     this.actions.sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.rpc.skill) - Number(a.rpc.skill));
-    if (!blueprint.running && this.armed) this.disarm();
+    if (!blueprint.running && this.armed) this.disarm('Blueprint stopped');
     this.emit();
   }
 
@@ -151,11 +151,11 @@ export class Controls extends EventTarget {
     this.armed = true; this.emit();
   }
 
-  disarm() {
+  disarm(reason) {
     const was = this.armed;
     this.goalRequest = (this.goalRequest || 0) + 1;
     this.xr.stop();
-    this.contextual.disarm();
+    this.contextual.disarm(reason);
     void this.armHome.cancel();
     this.armed = false; this.aiming = null; this.held.clear();
     for (const input of Object.values(this.inputs)) input.fill(0);
@@ -177,7 +177,7 @@ export class Controls extends EventTarget {
     this.estopStatus = targets.length ? 'Requesting emergency stop…' : 'E-stop unavailable: this blueprint exposes no set_estop RPC.';
     // Dispatch every stop before touching local publishers. One failed endpoint must not delay the rest.
     const requests = targets.map(module => gateway.callRpc(module.id, 'set_estop', {estopped: true}, {timeout: 3000}));
-    this.disarm();
+    this.disarm('Emergency stop requested');
     this.stopping = true;
     for (const target of this.drives) this.publish(target, this.twist(target, [0, 0, 0]));
     this.stopping = false;
@@ -316,7 +316,7 @@ export class Controls extends EventTarget {
   selectDrive(key) {
     if (key === this.driveKey || !this.drives.some(target => target.key === key)) return;
     // Stop the old route before changing it; a held input must not transfer to another actuator.
-    this.disarm();
+    this.disarm('Drive target changed');
     this.driveKey = key; this.command = [0, 0, 0]; this.emit();
     this.app.toast('Drive target changed. Arm controls to drive.', 'info');
   }
@@ -333,15 +333,35 @@ export class Controls extends EventTarget {
   key(event, down) {
     if (this.app.text.active || event.metaKey || event.ctrlKey) return;
     const code = event.code, view = this.app.actionView;
+    const showActions = !this.contextual.authoring &&
+      (this.app.dock?.has('context:deck') || this.app.dock?.has('control') || this.app.dock?.has('routines'));
     if (code === 'KeyC' && down && !event.repeat && !event.altKey && !event.shiftKey && !event.isComposing
-        && this.app.dock?.has('context:deck') && (view?.canInspect || view?.closeup)) {
+        && showActions && (view?.canInspect || view?.closeup)) {
       event.preventDefault();
       view.inspect(!view.closeup);
       return;
     }
     if (!this.armed) return;
+    // A ray over another object or destination must never trigger the
+    // previously selected action. The first press changes focus only.
+    const pointed = view?.hovered?.mesh.visible && view.hovered.offer;
+    if (showActions && code === 'KeyX' && down && !event.repeat && !event.isComposing
+        && !event.altKey && !event.shiftKey && pointed && (pointed.object
+          ? pointed.target !== this.contextual.choice?.target : !sameStep(pointed, this.contextual.choice))) {
+      event.preventDefault();
+      if (pointed.draft) return;
+      if (pointed.object) this.contextual.focusObject(pointed.target, view.hovered.revision);
+      else this.contextual.choose(pointed, view.hovered.revision);
+      return;
+    }
+    if (showActions && down && !event.repeat && !event.altKey && !event.isComposing && !event.shiftKey &&
+        (code === 'BracketLeft' || code === 'BracketRight') && this.contextual.choices.length) {
+      event.preventDefault();
+      this.contextual.cycle(code === 'BracketLeft' ? -1 : 1);
+      return;
+    }
     if (down && !event.repeat && !event.altKey && !event.isComposing
-        && this.app.dock?.has('context:deck') && this.contextual.choice) {
+        && showActions && this.contextual.choice) {
       if (code === 'KeyX' && !event.shiftKey && !this.contextual.reason()) {
         event.preventDefault();
         void this.contextual.start(this.contextual.choice, this.contextual.context.revision);
@@ -355,11 +375,6 @@ export class Controls extends EventTarget {
       if ((code === 'Comma' || code === 'Period') && this.contextual.samples.length > 1) {
         event.preventDefault();
         this.contextual.nudge(code === 'Comma' ? -1 : 1, event.shiftKey);
-        return;
-      }
-      if (!event.shiftKey && (code === 'BracketLeft' || code === 'BracketRight')) {
-        event.preventDefault();
-        this.contextual.cycle(code === 'BracketLeft' ? -1 : 1);
         return;
       }
     }

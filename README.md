@@ -118,50 +118,63 @@ takes it again.
 
 ### Nearby actions and routines
 
-An active provider can describe what's within reach and why a move is
-blocked. **Task view** brings the scene and robot into focus. **Map**
-restores your layers. The location marker follows the live coordinate
-frame. An arrow at the edge points to a destination outside the view.
-Choose **Room** on a flat display to follow the robot around the room.
-It cuts through foreground walls while following. **Table** restores
-the tabletop. Press **C** or **Detail** in Room to check a close-up of
-the selected work area. The view stays on that spot during a grasp. Press
-**C** again or drive to return to the wider view. The Layers panel shows
-file progress during a cold load.
+**Control** shows the current object and action. Open **Routines** to
+inspect other objects or compose skills. You can explore, edit and save
+with the controls disarmed.
 
-- Open **Control** and arm. Stop driving before interacting. Use **[**
-  and **]** to cycle actions, then **X** or the action button to start.
-  If a marker offers several actions, press **Z** or click **Switch
-  action** to preview another one on the same object. For example, you
-  can switch between sliding a tin and picking it up. Confirm with **X**.
-- For a choice with several locations, click a dot in the scene, drag
-  the strip, or tap **,** and **.** to change the preview. The outline
-  shows the intended footprint. Dim amber positions are blocked. Only
-  the provider's actual targets are selectable. Confirm with **X**.
-- Open **Routines → Actions** for current measurements, reasons and
-  progress. **Use last actions** opens an editable draft with up to 16
-  successful choices you made in a row. The steps contain only the verb
-  and target. Driving, losing the connection or changing providers starts
-  a fresh sequence. Give the draft a name and check the steps before saving.
-  **Build** checks the step order. Use **Target** to switch
-  destinations or drag the strip to store a particular spot. **Save**
-  records a version without moving. In **Saved**, click a name to edit
-  a copy. **Run** starts the chosen version with its original targets.
-- Use **Saved → Targets** to try the same actions on another object.
-  Review the highlighted changes, choose any ambiguous destinations
-  and drag the strip to adjust. **Run once** uses those targets for
-  one execution. **Edit copy** opens the proposed steps in Build.
-  A change of scene or selection invalidates the review. A sequence
-  with no compatible order has no Targets button.
-- Each step checks the current evidence again. **Cancel** requests a
-  stop of the current action. An interrupted grasp may still hold the
-  object. Check the measured state and available recovery actions.
-  **E-stop** stays in Control. The deck never changes a policy or arms
-  a robot on its own.
+- **Objects** shows the items the provider observes. Select a card or
+  point at its marker in the room. A visible object can still be out
+  of reach. Select it to see why. **Observation details** shows the
+  source and the current candidate when the provider supplies one.
+- **Room** follows the robot and cuts through foreground walls. Use
+  **C** or **Detail** for a close view. Drive or press **C** again to
+  go wide. **Table** restores the tabletop and **Map** restores your
+  layers. An edge arrow shows a destination outside the view.
+- To act, stop driving and arm in **Control**. **Z** previews another
+  action on the same object. **[** and **]** cycle choices. **X** or
+  the action button confirms. If you point at a different object, the
+  first X selects it. While editing or reviewing, X cannot start a step.
+- For placement, select a marked destination or adjust a sampled region
+  by dragging the strip. Use comma and period to move sideways and add
+  Shift for depth. The outline shows the footprint. Amber samples are
+  blocked. Confirm the preview with **X**.
 
-**SIM TRUTH** identifies readings from the simulator. Availability and
-observed outcomes come from the connected robot. A saved sequence can
-be unavailable in a different workspace.
+#### Build a routine
+
+1. Open **Routines → Build**. Choose a skill, then its object or
+   destination. When a step offers spatial choices, point at a marked
+   target in the room or select it in the panel. You can also use **Add**
+   beside an action in **Objects** to put it in a compatible draft.
+   If a destination requires a carry, the provider can offer it as a
+   separate step in the flow.
+2. Drag a grip to reorder. Tap a step to edit its target, inspect the
+   method, move or remove it. **Undo** restores the previous edit.
+3. For an observed group, choose **For each** first, or start with one
+   example and choose **Repeat for each**. Only roles common to every
+   item appear. For example, the simulated sorting table offers **Pick
+   [Item] → Place [Outward]**. Each tin has a different outward spot.
+   **Expand** converts the loop into separate steps for the current items.
+4. Name the routine and choose **Save**. **Use last actions** can also
+   start a draft from successful consecutive choices. Driving, losing
+   the connection or changing providers starts a fresh sequence.
+
+#### Review a run
+
+In **Saved**, click a name to edit a copy or select **Review** to see
+the exact targets. Fixed sequences can be rebound for a single run.
+A loop binds the current group in provider order, up to 16 total actions.
+If membership changes, reopen the review. **How the robot will do it**
+shows the available method descriptions.
+
+**Run once** starts the reviewed plan. The provider rechecks each step.
+**Results** shows the terminal evidence it reported and which steps did
+not run. **Cancel** requests a stop. A stopped grasp may still hold the
+object. Check the recovery offered in Control before continuing. The
+separate **E-stop** stays available there.
+
+**SIM TRUTH** identifies simulator observations. Each provider determines
+which objects, destinations, groups and skills are available. An object in
+the rendered scene only becomes interactive when a provider reports it.
 
 ### Floor navigation and map rendering
 
