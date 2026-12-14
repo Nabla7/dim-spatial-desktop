@@ -50,9 +50,14 @@ export function openControl(app, {compact = false} = {}) {
         const output = taskOutput(value);
         note([status, output, task.busy ? 'command pending' : ''].filter(Boolean).join(' · '), fault ? 'danger' : 'info');
         if (hasPreview(value)) {
-          const phase = words(value.commissioning || 'preview');
-          note(Number.isInteger(value.preview.samples) ? `${phase} · ${value.preview.samples} samples` : phase);
-          const blocked = value.preview.activation_blocked;
+          const p = value.preview;
+          const phase = words(p.stage || value.commissioning || 'preview');
+          if (p.stage === 'aligning' && p.posture_steps > 0) {
+            note(`${phase} · ${Math.floor(100 * p.posture_step / p.posture_steps)}%`);
+          } else {
+            note(Number.isInteger(p.samples) ? `${phase} · ${p.samples} samples` : phase);
+          }
+          const blocked = value.dry_run === false && !p.policy_output_enabled ? p.engagement_blocked : p.activation_blocked;
           if (blocked && blocked !== value.reason && blocked !== fault) note(blocked, 'warn');
         }
         if (value.reference_mode) note(`Mode: ${words(value.reference_mode)}${value.tracking_paused ? ' · tracking paused' : ''}`, 'info');
@@ -66,7 +71,7 @@ export function openControl(app, {compact = false} = {}) {
       for (const {method, label, enabled} of actions) {
         ui.button(new Rect(inner.x, y, inner.w, 48), label, () => tasks.invoke(task, method),
           {id: `task:${task.key}:${method}`, enabled,
-            tone: method === 'arm' || method === 'activate' ? 'primary' : 'warn', size: SIZE.sm}); y += 56;
+            tone: ['arm', 'activate', 'engage_policy'].includes(method) ? 'primary' : 'warn', size: SIZE.sm}); y += 56;
       }
       if (!hasPreview(value) && task.commands.set_dry_run && typeof value?.dry_run === 'boolean') {
         ui.toggle(new Rect(inner.x, y, inner.w, 38), 'Dry run', value.dry_run,

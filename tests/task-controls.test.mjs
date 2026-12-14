@@ -41,6 +41,39 @@ test('explicit activation targets the selected task and never clears estop', asy
   assert.ok(calls.every(c => c.method !== 'set_estop'));
 });
 
+test('a live posture hold requires a separate, fresh operator action to start a policy', async t => {
+  const {tasks, controls, calls, setStatus} = setup(t);
+  controls.armed = true;
+  await tasks.refresh();
+  const task = tasks.tasks[0];
+  task.commands.engage_policy = {};
+  const eligible = {armed: true, dry_run: false, motor_output_enabled: true,
+    preview: {activation_blocked: null, stage: 'holding', policy_output_enabled: false, engagement_blocked: null}};
+  const enabled = () => tasks.lifecycle(task).filter(a => a.enabled).map(a => a.label);
+  assert.equal(await tasks.invoke(task, 'engage_policy'), false);
+  setStatus({...eligible, dry_run: true, motor_output_enabled: false});
+  await tasks.refresh();
+  assert.deepEqual(enabled(), ['ACTIVATE HOLD', 'DEACTIVATE']);
+  for (const delta of [{stage: 'aligning'}, {policy_output_enabled: true},
+    {engagement_blocked: 'Waiting for stationary feedback'}, {engagement_blocked: undefined}]) {
+    setStatus({...eligible, preview: {...eligible.preview, ...delta}});
+    await tasks.refresh();
+    assert.deepEqual(enabled(), ['DEACTIVATE']);
+    assert.equal(await tasks.invoke(task, 'engage_policy'), false);
+  }
+  setStatus(eligible);
+  await tasks.refresh();
+  assert.deepEqual(enabled(), ['START POLICY', 'DEACTIVATE']);
+  task.updatedAt = -Infinity;
+  assert.equal(await tasks.invoke(task, 'engage_policy'), false);
+  await tasks.refresh();
+  controls.estopLatched = true;
+  assert.equal(await tasks.invoke(task, 'engage_policy'), false);
+  controls.estopLatched = false;
+  assert.equal(await tasks.invoke(task, 'engage_policy'), true);
+  assert.deepEqual(calls.map(c => c.args.method).filter(m => m && m !== 'status'), ['engage_policy']);
+});
+
 test('a preview is a separate operator action, followed by explicit activation only when ready', async t => {
   const {tasks, controls, calls, setStatus} = setup(t);
   const status = {armed: false, dry_run: true, motor_output_enabled: false,

@@ -76,6 +76,9 @@ export class TaskControls {
 
   canInvoke(task, method) {
     const v = task.value;
+    if (method === 'engage_policy' && (!hasPreview(v) || v.dry_run !== false || v.armed !== true ||
+        v.motor_output_enabled !== true || v.preview.policy_output_enabled !== false ||
+        v.preview.stage !== 'holding' || v.preview.engagement_blocked !== null)) return false;
     if (hasPreview(v)) {
       if (method === 'set_dry_run') return false;
       if (method === 'arm' && (v.dry_run !== true || v.armed !== false || v.arming || v.arm_pending)) return false;
@@ -89,10 +92,14 @@ export class TaskControls {
 
   lifecycle(task) {
     const preview = hasPreview(task.value);
+    const staged = preview && task.commands.engage_policy && 'engagement_blocked' in task.value.preview;
     const active = task.value?.armed || task.value?.arming || task.value?.arm_pending;
     return [
-      ...(preview ? [['arm', 'START PREVIEW']] : []),
-      ['activate', 'ACTIVATE'], ['stop_motion', 'STOP MOTION'], ['disarm', 'DEACTIVATE'],
+      ...(preview && (!staged || !active) ? [['arm', 'START PREVIEW']] : []),
+      ...(staged && task.value.dry_run === false
+        ? [['engage_policy', 'START POLICY']]
+        : [['activate', staged ? 'ACTIVATE HOLD' : 'ACTIVATE']]),
+      ['stop_motion', 'STOP MOTION'], ['disarm', 'DEACTIVATE'],
     ].filter(([method]) => task.commands[method]).map(([method, label]) => ({
       method, label,
       enabled: this.canInvoke(task, method) && (method === 'activate' ? preview || !active : method !== 'disarm' || !!active),
