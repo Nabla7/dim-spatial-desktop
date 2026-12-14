@@ -172,6 +172,7 @@ export class RobotLayer extends Layer {
     const owed = !this.model || this.pending.size > 0 || this.queue.length > 0 || this.wanted.size > 0 || !this.names;
     if (owed) this.idleSince = now;
     this.listenForFiles(owed || now - (this.idleSince || 0) < 3000);
+    if (this.model?.cameraOnly) return;
     if (!this.files) { this.touch(); return; }
     if (this.usdLoading) { this.requestUsdAssets(now); return; }
     if (!this.model) {
@@ -292,6 +293,12 @@ export class RobotLayer extends Layer {
           this.usdAssets.set(name, {key, attempts: 0, next: 0, uploading: false});
         this.usdTotal = this.usdAssets.size;
         this.requestUsdAssets(performance.now());
+        return;
+      }
+      if (model.cameraOnly) {
+        this.model = {links: [], cameraOnly: true};
+        this.pending.clear(); this.wanted.clear(); this.usdLoading = false;
+        this.detail = 'Camera frame only'; this.layers.emit();
         return;
       }
       const gltf = await new GLTFLoader().loadAsync(gateway.liveModel.file(model.id));

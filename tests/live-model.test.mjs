@@ -96,6 +96,28 @@ function loadingLayer(t) {
 }
 
 const assetReply = uri => ({uri, data: new Uint8Array([128, 42])});
+
+test('a camera without a housing completes once and never requests a missing GLB', async t => {
+  const {layer, requests, tick} = loadingLayer(t);
+  const prepare = t.mock.method(gateway.liveModel, 'prepare', async () => ({
+    id: 'sensor', ready: true, frames: [], shapes: 0, cameraOnly: true
+  }));
+  const file = t.mock.method(gateway.liveModel, 'file', () => 'missing.glb');
+  layer.pending.set('root.usda', 100);
+  layer.receive(assetReply('root.usda'));
+  await Promise.resolve();
+  for (let i = 0; i < 6; i++) {
+    tick(2600); layer.pump();
+    layer.receive(assetReply('root.usda'));
+  }
+  assert.equal(prepare.mock.calls.length, 1);
+  assert.equal(file.mock.calls.length, 0);
+  assert.equal(layer.usdLoading, false);
+  assert.equal(layer.pending.size, 0);
+  assert.deepEqual(requests, []);
+  assert.equal(layer.detail, 'Camera frame only');
+});
+
 const incomplete = n => ({id: 'room', ready: false,
   assets: Array.from({length: n}, (_, i) => ({name: 'tex' + i, key: 'id' + i}))});
 

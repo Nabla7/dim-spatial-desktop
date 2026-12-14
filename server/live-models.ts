@@ -6,6 +6,7 @@ const TYPES: Record<string, string> = { glb: "model/gltf-binary", png: "image/pn
 
 export class LiveModels {
   #jobs = new Map<string, Promise<unknown>>();
+  #conversions: Promise<unknown> = Promise.resolve();
   constructor(private store: string, private runtime: () => Promise<Runtime>) {}
 
   async #build(id: string): Promise<unknown> {
@@ -16,11 +17,19 @@ export class LiveModels {
         const converterTime = Math.max(...await Promise.all([SCRIPT, new URL("./scenes/derive.py", import.meta.url).pathname].map(async path => (await Deno.stat(path)).mtime?.getTime() ?? 0)));
         const built = await Deno.stat(`${folder}/model.json`).catch(() => null);
         if (known?.ready && (built?.mtime?.getTime() ?? 0) >= converterTime) return { id, ...known };
-        const runtime = await this.runtime();
-        const result = await new Deno.Command(runtime.python, { args: [SCRIPT, folder], cwd: runtime.cwd,
-          stdin: "null", stdout: "null", stderr: "piped", signal: AbortSignal.timeout(120_000) }).output();
-        if (result.code) throw new Error(new TextDecoder().decode(result.stderr).slice(-2000));
-        return { id, ...await readJson(`${folder}/model.json`) };
+        // A blueprint announces all of its hardware together. Starting a Python
+        // and USD thread pool per body at once can starve the control workers.
+        // Serialize only cache misses, keeping asset uploads and cached reads live.
+        const build = this.#conversions.then(async () => {
+          const runtime = await this.runtime();
+          const result = await new Deno.Command(runtime.python, { args: [SCRIPT, folder], cwd: runtime.cwd,
+            env: { PXR_WORK_THREAD_LIMIT: "1", OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1" },
+            stdin: "null", stdout: "null", stderr: "piped", signal: AbortSignal.timeout(120_000) }).output();
+          if (result.code) throw new Error(new TextDecoder().decode(result.stderr).slice(-2000));
+          return { id, ...await readJson(`${folder}/model.json`) };
+        });
+        this.#conversions = build.catch(() => {});
+        return build;
       })();
       this.#jobs.set(id, job);
     }

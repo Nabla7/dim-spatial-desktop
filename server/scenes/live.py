@@ -125,6 +125,11 @@ def derive_live(folder: Path) -> dict:
         glb.add(str(prim.GetPath()), shape, material)
         glb.doc["nodes"][-1]["extras"] = {"frame": frame}
     if not glb.doc["meshes"]:
+        # A calibrated camera may describe just its optical frame. There is
+        # no GLB to fetch. Keep unsupported or broken geometry diagnosable.
+        if (any(prim.IsA(UsdGeom.Camera) for prim in stage.Traverse())
+                and not any(prim.IsA(UsdGeom.Gprim) for prim in stage.Traverse())):
+            return dict(report, ready=True, frames=[], shapes=0, cameraOnly=True)
         raise ValueError("this USD model contains no visible shapes")
     glb.write(folder / "model.glb")
     report.update(ready=True, frames=frames, shapes=len(glb.doc["meshes"]), limits=sorted(glb.limits))

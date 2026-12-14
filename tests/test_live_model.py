@@ -16,6 +16,31 @@ def reader(monkeypatch):
     return module
 
 
+def test_sensor_without_a_housing_finishes_without_a_mesh_or_missing_files(reader, tmp_path):
+    source = tmp_path / "source.usda"
+    source.write_text('''#usda 1.0
+(defaultPrim = "mount"; upAxis = "Z"; metersPerUnit = 1)
+def Xform "mount" {
+    def Camera "optical" {}
+}
+''')
+    result = reader.derive_live(tmp_path)
+    assert result == dict(ready=True, assets=[], frames=[], shapes=0, cameraOnly=True)
+    assert not (tmp_path / "model.glb").exists()
+
+
+def test_empty_geometry_still_reports_an_invalid_model(reader, tmp_path):
+    (tmp_path / "source.usda").write_text('''#usda 1.0
+(defaultPrim = "mount"; upAxis = "Z"; metersPerUnit = 1)
+def Xform "mount" {
+    def Camera "optical" {}
+    def Mesh "broken" {}
+}
+''')
+    with pytest.raises(ValueError):
+        reader.derive_live(tmp_path)
+
+
 def test_nested_usdc_requests_its_relative_mesh_and_uses_declared_frame(reader, tmp_path):
     (tmp_path / 'assets').mkdir()
     (tmp_path / 'source.usda').write_text('''#usda 1.0
