@@ -2,6 +2,20 @@
 import {gateway} from './gateway.js';
 import {choiceOptions} from './rpc-choices.js';
 
+// Where a pose came from and where commands go are independent. In
+// particular, a simulation can localize entirely from camera images.
+export function taskOutput(value) {
+  if (value?.simulation === true) return value.dry_run ? 'Simulation · dry run' : 'Simulation';
+  if (value?.motor_output_enabled === false) return value.dry_run ? 'Dry run · output off' : 'Output off';
+  if (value?.dry_run === true) return 'Dry run';
+  if (value?.simulation === false) return value.motor_output_enabled ? 'Hardware · output on' : 'Hardware';
+  return value?.dry_run === false ? 'Dry run off' : '';
+}
+
+export function hasPreview(value) {
+  return !!value?.preview && typeof value.preview === 'object' && 'activation_blocked' in value.preview;
+}
+
 export class TaskControls {
   constructor(controls) {
     this.controls = controls; this.providers = []; this.tasks = []; this.generation = 0;
@@ -61,9 +75,28 @@ export class TaskControls {
   }
 
   canInvoke(task, method) {
+    const v = task.value;
+    if (hasPreview(v)) {
+      if (method === 'set_dry_run') return false;
+      if (method === 'arm' && (v.dry_run !== true || v.armed !== false || v.arming || v.arm_pending)) return false;
+      if (method === 'activate' && (v.dry_run !== true || v.armed !== true || v.arming || v.arm_pending ||
+          v.preview.checking_ownership || v.preview.activation_blocked !== null)) return false;
+    }
     return this.tasks.includes(task) && !!task.commands[method] && this.controls.armed
       && !this.controls.estopLatched && !task.busy && !task.error && !task.value?.fault_reason
       && (!task.commands.status || (task.value && performance.now() - task.updatedAt < 5000));
+  }
+
+  lifecycle(task) {
+    const preview = hasPreview(task.value);
+    const active = task.value?.armed || task.value?.arming || task.value?.arm_pending;
+    return [
+      ...(preview ? [['arm', 'START PREVIEW']] : []),
+      ['activate', 'ACTIVATE'], ['stop_motion', 'STOP MOTION'], ['disarm', 'DEACTIVATE'],
+    ].filter(([method]) => task.commands[method]).map(([method, label]) => ({
+      method, label,
+      enabled: this.canInvoke(task, method) && (method === 'activate' ? preview || !active : method !== 'disarm' || !!active),
+    }));
   }
 
   modeParameter(task) {

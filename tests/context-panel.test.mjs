@@ -44,13 +44,13 @@ test('the compact controls keep Arm and emergency stop available, swap safely an
   openControl(app, {compact: true});
   draw(); buttons.get('arm')();
   assert.ok(messages.includes('Lost tracking'));
-  controls.tasks.tasks[0].value = {tracker: 'sparse_global', dry_run: false, control_state: 'control'};
-  controls.contextual.context = {source: 'simulator_truth'};
+  controls.tasks.tasks[0].value = {tracker: 'sparse_global', dry_run: false, simulation: true, control_state: 'control'};
+  controls.contextual.context = {source: 'rgbd_dex1'};
   draw();
   assert.ok(messages.includes('sparse global  ·  Simulation'));
   controls.tasks.tasks[0].value.dry_run = true;
   draw();
-  assert.ok(messages.includes('sparse global  ·  Dry run'));
+  assert.ok(messages.includes('sparse global  ·  Simulation · dry run'));
   panel.tools.find(t => t.id === 'size').onClick();
   draw();
   assert.ok(buttons.has('restart-stack'));

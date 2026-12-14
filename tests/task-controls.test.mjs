@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {TaskControls} from '../frontend/src/data/task-controls.js';
+import {TaskControls, taskOutput, hasPreview} from '../frontend/src/data/task-controls.js';
 import {gateway} from '../frontend/src/data/gateway.js';
 
 function setup(t) {
@@ -39,6 +39,64 @@ test('explicit activation targets the selected task and never clears estop', asy
     id: 'coordinator', method: 'task_invoke', args: {task_name: 'balance', method: 'activate', kwargs: {}},
   });
   assert.ok(calls.every(c => c.method !== 'set_estop'));
+});
+
+test('a preview is a separate operator action, followed by explicit activation only when ready', async t => {
+  const {tasks, controls, calls, setStatus} = setup(t);
+  const status = {armed: false, dry_run: true, motor_output_enabled: false,
+    preview: {samples: 0, activation_blocked: 'Waiting for measurements'}};
+  setStatus(status);
+  await tasks.refresh();
+  const task = tasks.tasks[0];
+  Object.assign(task.commands, {arm: {}, set_dry_run: {}});
+  const enabled = () => tasks.lifecycle(task).filter(a => a.enabled).map(a => a.label);
+  assert.deepEqual(enabled(), []);
+  controls.armed = true;
+  assert.deepEqual(enabled(), ['START PREVIEW']);
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  assert.equal(await tasks.invoke(task, 'set_dry_run', {enabled: false}), false);
+  assert.equal(await tasks.invoke(task, 'arm'), true);
+  setStatus({...status, armed: true});
+  await tasks.refresh();
+  assert.deepEqual(enabled(), ['DEACTIVATE']);
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  const ready = {...status, armed: true, preview: {samples: 150, activation_blocked: null}};
+  setStatus(ready);
+  await tasks.refresh();
+  assert.deepEqual(enabled(), ['ACTIVATE', 'DEACTIVATE']);
+  assert.deepEqual(calls.map(c => c.args.method).filter(m => m && m !== 'status'), ['arm']);
+  task.updatedAt = -Infinity;
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  await tasks.refresh();
+  controls.estopLatched = true;
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  controls.estopLatched = false;
+  setStatus({...ready, preview: {...ready.preview, checking_ownership: true}});
+  await tasks.refresh();
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  setStatus(ready);
+  await tasks.refresh();
+  assert.equal(await tasks.invoke(task, 'activate'), true);
+  setStatus({...ready, dry_run: false, motor_output_enabled: true});
+  await tasks.refresh();
+  assert.deepEqual(enabled(), ['DEACTIVATE']);
+  assert.deepEqual(calls.map(c => c.args.method).filter(m => m && m !== 'status'), ['arm', 'activate']);
+});
+
+test('ordinary tasks preserve direct activation and output is independent of localization', async t => {
+  const {tasks, controls} = setup(t);
+  await tasks.refresh();
+  controls.armed = true;
+  const task = tasks.tasks[0];
+  task.commands.arm = {};
+  assert.equal(hasPreview(task.value), false);
+  assert.deepEqual(tasks.lifecycle(task).map(a => [a.label, a.enabled]), [['ACTIVATE', true], ['DEACTIVATE', false]]);
+  assert.equal(taskOutput({simulation: true, dry_run: false, source: 'rgbd_dex1'}), 'Simulation');
+  assert.equal(taskOutput({simulation: true, dry_run: true}), 'Simulation · dry run');
+  assert.equal(taskOutput({simulation: false, dry_run: true, motor_output_enabled: false}), 'Dry run · output off');
+  assert.equal(taskOutput({simulation: false, dry_run: false, motor_output_enabled: true}), 'Hardware · output on');
+  assert.equal(taskOutput({dry_run: false}), 'Dry run off');
+  assert.equal(taskOutput(null), '');
 });
 
 test('latched stop, backend fault, stale status and undeclared commands block activation', async t => {

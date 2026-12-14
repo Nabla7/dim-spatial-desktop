@@ -5,6 +5,7 @@
 import {SIZE} from '../ui/holo.js';
 import {Rect} from '../ui/rect.js';
 import {gateway} from '../data/gateway.js';
+import {hasPreview, taskOutput} from '../data/task-controls.js';
 import {brief, words} from '../util.js';
 import {FORM_ASK} from '../data/agents.js';
 import {codingAgent} from './agent.js';
@@ -46,7 +47,14 @@ export function openControl(app, {compact = false} = {}) {
       if (task.error) note(task.error, 'danger');
       else if (value) {
         const status = value.control_state || value.state || (value.armed === true ? 'armed' : value.armed === false ? 'unarmed' : 'ready');
-        note(`${status}${value.dry_run === undefined ? '' : value.dry_run ? ' · dry run' : ' · live output'}${task.busy ? ' · command pending' : ''}`, fault ? 'danger' : 'info');
+        const output = taskOutput(value);
+        note([status, output, task.busy ? 'command pending' : ''].filter(Boolean).join(' · '), fault ? 'danger' : 'info');
+        if (hasPreview(value)) {
+          const phase = words(value.commissioning || 'preview');
+          note(Number.isInteger(value.preview.samples) ? `${phase} · ${value.preview.samples} samples` : phase);
+          const blocked = value.preview.activation_blocked;
+          if (blocked && blocked !== value.reason && blocked !== fault) note(blocked, 'warn');
+        }
         if (value.reference_mode) note(`Mode: ${words(value.reference_mode)}${value.tracking_paused ? ' · tracking paused' : ''}`, 'info');
         if (value.reason && value.reason !== fault) note(value.reason, 'warn');
         if (fault) note(`${fault}. Restart the stack before activating.`, 'danger');
@@ -54,16 +62,13 @@ export function openControl(app, {compact = false} = {}) {
         if (ages.length) note(ages.map(key => `${words(key.replace('_age_ms', ''))} ${value[key].toFixed(0)} ms`).join(' · '));
       } else if (task.commands.status) note('Waiting for task status…');
       if (task.actionError) note(task.actionError, 'danger');
-      const actions = [['activate', 'ACTIVATE'], ['stop_motion', 'STOP MOTION'], ['disarm', 'DEACTIVATE']]
-        .filter(([method]) => task.commands[method]);
-      for (const [method, label] of actions) {
-        const active = value?.armed || value?.arming || value?.arm_pending;
-        const lifecycleReady = method === 'activate' ? !active : method === 'disarm' ? !!active : true;
+      const actions = tasks.lifecycle(task);
+      for (const {method, label, enabled} of actions) {
         ui.button(new Rect(inner.x, y, inner.w, 48), label, () => tasks.invoke(task, method),
-          {id: `task:${task.key}:${method}`, enabled: tasks.canInvoke(task, method) && lifecycleReady,
-            tone: method === 'activate' ? 'primary' : 'warn', size: SIZE.sm}); y += 56;
+          {id: `task:${task.key}:${method}`, enabled,
+            tone: method === 'arm' || method === 'activate' ? 'primary' : 'warn', size: SIZE.sm}); y += 56;
       }
-      if (task.commands.set_dry_run && typeof value?.dry_run === 'boolean') {
+      if (!hasPreview(value) && task.commands.set_dry_run && typeof value?.dry_run === 'boolean') {
         ui.toggle(new Rect(inner.x, y, inner.w, 38), 'Dry run', value.dry_run,
           enabled => tasks.invoke(task, 'set_dry_run', {enabled}),
           {id: `task:${task.key}:dry-run`, enabled: tasks.canInvoke(task, 'set_dry_run')}); y += 46;
@@ -381,8 +386,7 @@ export function openControl(app, {compact = false} = {}) {
       const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || controls.blocked;
       const mode = task?.value?.control_state || task?.value?.state;
       const tracker = typeof task?.value?.tracker === 'string' ? words(task.value.tracker) : '';
-      const output = task?.value?.dry_run === undefined ? '' : task.value.dry_run ? 'Dry run'
-        : controls.contextual.context?.source === 'simulator_truth' ? 'Simulation' : 'Live output';
+      const output = taskOutput(task?.value);
       const hints = [tracker || (mode && words(mode).toUpperCase()), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
       const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
       const actions = controls.contextual.available;
