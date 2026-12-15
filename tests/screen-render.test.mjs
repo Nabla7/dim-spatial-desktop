@@ -10,17 +10,18 @@ const hook = registerHooks({resolve(specifier, context, next) {
 const {App, sizeScreen} = await import('../frontend/src/app.js');
 hook.deregister();
 
-test('zoom and resize bound the screen buffer without moving pointer or layout coordinates', () => {
+test('zoom and resize preserve native resolution without moving pointer or layout coordinates', () => {
   const renderer = {domElement: {style: {}}, setDrawingBufferSize(w, h, ratio) {
     this.width = Math.floor(w * ratio); this.height = Math.floor(h * ratio);
   }};
   for (const [w, h, density] of [[1512, 857, 2], [2257, 1279, 1.34], [3840, 2160, 2], [480, 300, 3]]) {
     sizeScreen(renderer, w, h, density);
     assert.deepEqual(renderer.domElement.style, {width: w + 'px', height: h + 'px'});
-    assert(renderer.width * renderer.height <= 1920 * 1080);
+    assert.equal(renderer.width, Math.floor(w * density));
+    assert.equal(renderer.height, Math.floor(h * density));
     assert(Math.abs(renderer.width / renderer.height - w / h) < 0.003);
   }
-  assert.equal(renderer.width, 960);
+  assert.equal(renderer.width, 1440);
 });
 
 test('screen draw cadence survives fractional refresh, backgrounding and XR transitions', t => {

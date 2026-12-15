@@ -40,10 +40,10 @@ import {watchRecord} from './panels/record.js';
 
 const TABLE = new THREE.Vector3(0, 0.95, 0), FOV = 50;
 
-// Keep logical coordinates (HUD layout, pointer hits) independent of the GPU budget.
+// Browser zoom changes both CSS dimensions and pixel density. Recompute the
+// native buffer on every resize while retaining logical pointer coordinates.
 export function sizeScreen(renderer, width, height, density) {
-  const ratio = Math.min(density, 2, Math.sqrt(1920 * 1080 / (width * height)));
-  renderer.setDrawingBufferSize(width, height, ratio);
+  renderer.setDrawingBufferSize(width, height, density);
   renderer.domElement.style.width = width + 'px';
   renderer.domElement.style.height = height + 'px';
 }
