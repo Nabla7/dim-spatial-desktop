@@ -5,8 +5,9 @@ import {VIDEO_PRESETS, videoOptions, optionChanges, needsNewReceiver} from './vi
 
 const QUALITY_KEY = 'spatial.video.quality';
 
-export class Feeds {
+export class Feeds extends EventTarget {
   constructor(bus, {document: doc = globalThis.document, storage} = {}) {
+    super();
     if (storage === undefined) { try { storage = globalThis.localStorage; } catch { /* private mode */ } }
     this.bus = bus; this.feeds = new Map(); this.document = doc; this.storage = storage;
     this.main = null; this.interactive = false; this.xrVisible = null;
@@ -103,6 +104,7 @@ export class Feeds {
     const hidden = this.xrVisible === null ? !!this.document?.hidden : !this.xrVisible;
     if (hidden === this.hidden) return;
     this.hidden = hidden;
+    this.dispatchEvent(new Event('visibilitychange'));
     for (const feed of this.feeds.values()) {
       if (hidden) this.close(feed); else this.retune(feed);
     }

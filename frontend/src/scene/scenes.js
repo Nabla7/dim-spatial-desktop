@@ -54,7 +54,7 @@ export class SceneView extends EventTarget {
   opened() {
     const {app, stage} = this;
     this.before = {ceiling: stage.ceiling};
-    app.layers.root.visible = false; app.layers.follow = null; app.layers.autoFollow = false;
+    app.layers.setTableVisible(false); app.layers.follow = null; app.layers.autoFollow = false;
     this.root.visible = true; this.framed = false;
     app.pointers.onWorldClick = pointer => this.click(pointer);
     this.redraw();
@@ -71,7 +71,7 @@ export class SceneView extends EventTarget {
     for (const name of Object.keys(this.layers)) this.empty(name);
     this.solidKey = null;
     if (this.before) stage.ceiling = this.before.ceiling;
-    app.layers.root.visible = !app.replay.active;
+    app.layers.setTableVisible(!app.replay.active);
   }
 
   redraw() { this.drawFloor(); this.drawMarks(); this.drawPlaces(); this.drawViews(); this.drawPins(); this.drawCursor(); this.drawChanges(); this.apply(); }

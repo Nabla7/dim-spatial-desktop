@@ -50,7 +50,7 @@ export class ReplayScene extends EventTarget {
     this.materials = []; this.bodies = []; this.ghosts = []; this.rigs = []; this.trails = []; this.built = false; this.clipped = null;
     this.root.visible = false;
     // The live layers share the table: they come back when no episode is open.
-    this.app.layers.root.visible = !this.replay.active;
+    this.app.layers.setTableVisible(!this.replay.active && !this.app.scenes?.active);
   }
 
   geometry(geom, shapes) {
@@ -160,7 +160,7 @@ export class ReplayScene extends EventTarget {
       this.trails.push({all: line(0.22), past: line(0.95)});
     }
     this.built = true; this.apply();
-    this.app.layers.root.visible = false; this.root.visible = true;
+    this.root.visible = true;
     this.update(performance.now());
     if (fit) this.fit();
   }

@@ -20,11 +20,12 @@ export class Layers extends EventTarget {
     super();
     this.app = app; this.bus = app.bus; this.stage = app.stage; this.theme = app.theme;
     this.tf = new TfTree(); this.feeds = new Feeds(app.bus);
-    this.layers = new Map(); this.tfSubscriptions = []; this.framed = false; this.follow = null; this.autoFollow = true;
+    this.layers = new Map(); this.tfSubscriptions = new Map(); this.framed = false; this.follow = null; this.autoFollow = true;
     // Taking hold of the world (a drag, a pinch, a stick) ends following: the user is placing the view now.
     this.stage.onManualMove = () => { if (this.follow) { this.follow = null; this.autoFollow = false; this.emit(); } };
     this.stage.following = () => !!this.follow;
     this.root = new THREE.Group(); this.root.name = 'layers'; this.stage.world.add(this.root);
+    this.feeds.addEventListener('visibilitychange', () => this.refresh());
     this.choices = this.loadChoices();
     app.blueprint.addEventListener('modules', () => this.sync());
     app.bus.addEventListener('state', () => {
@@ -39,6 +40,39 @@ export class Layers extends EventTarget {
   get(key) { return this.layers.get(key) || null; }
   list() { return [...this.layers.values()]; }
   emit() { this.dispatchEvent(new Event('change')); }
+
+  get active() { return this.root.visible && !this.feeds.hidden; }
+
+  setTableVisible(visible) {
+    this.root.visible = visible;
+    this.refresh();
+  }
+
+  refresh() {
+    if (this.active && this.bus.live) this.sync();
+    else if (!this.active) {
+      this.syncTransforms([]);
+      for (const layer of this.layers.values()) layer.refresh();
+    }
+  }
+
+  // Reconcile by key. A degraded/connected transition does not need new receivers.
+  syncTransforms(topics) {
+    const keys = new Set(topics.map(topic => topic.key));
+    for (const [key, subscription] of this.tfSubscriptions) {
+      if (keys.has(key)) continue;
+      this.tfSubscriptions.delete(key);
+      subscription.close();
+    }
+    if (!keys.size) this.tf.clear();
+    for (const key of keys) {
+      if (this.tfSubscriptions.has(key)) continue;
+      const subscription = this.bus.subscribeDecoded(key, {delivery: 'reliable', bandwidthPriority: 4}, message => {
+        if (this.tfSubscriptions.get(key) === subscription) this.tf.add(message, performance.now());
+      });
+      this.tfSubscriptions.set(key, subscription);
+    }
+  }
 
   // Room is for following motion. Elsewhere start with the latest transform
   // so that the model and inspection overlays agree. Remember each view.
@@ -67,7 +101,10 @@ export class Layers extends EventTarget {
     if (!this.bus.live) return;
     if (this.runId !== blueprint.runId) {
       this.runId = blueprint.runId;
-      this.tf.resetHistory();
+      this.syncTransforms([]);
+      for (const layer of this.layers.values()) layer.dispose();
+      this.layers.clear();
+      this.framed = false; this.firstData = 0; this.follow = null; this.autoFollow = true;
     }
     const add = (key, make, visible) => wanted.set(key, {make, visible});
     const byTopic = name => topics.find(topic => topic.topic === name);
@@ -118,16 +155,13 @@ export class Layers extends EventTarget {
     if (tfTopics.length) add('frames', () => new FramesLayer(this), !robotModel);
 
     for (const [key, layer] of this.layers) if (!wanted.has(key)) { layer.dispose(); this.layers.delete(key); }
+    this.syncTransforms(this.active ? tfTopics : []);
     for (const [key, {make, visible}] of wanted) {
-      if (this.layers.has(key)) continue;
+      const existing = this.layers.get(key);
+      if (existing) { existing.refresh(); continue; }
       const layer = make(); layer.key = key; this.layers.set(key, layer); this.root.add(layer.object);
       layer.setVisible(this.choices[`${blueprint.name}|${key}`] ?? visible);
     }
-    // The transform tree is always fed while something runs: every other layer is placed by it.
-    for (const subscription of this.tfSubscriptions) subscription.close();
-    this.tfSubscriptions = tfTopics.map(topic => this.bus.subscribeDecoded(topic.key, {delivery: 'reliable', bandwidthPriority: 4}, message => this.tf.add(message, performance.now())));
-    if (!tfTopics.length) this.tf.clear();
-    if (!blueprint.running) { this.tf.clear(); this.framed = false; this.firstData = 0; this.follow = null; this.autoFollow = true; }
     this.emit();
   }
 
@@ -170,7 +204,7 @@ export class Layers extends EventTarget {
   }
 
   update(dt, now) {
-    this.feeds.setInteractive(!!this.app.controls?.armed);
+    if (!this.active) return;
     for (const layer of this.layers.values()) if (layer.visible) layer.update(now, dt);
     const root = this.robotRoot();
     if (this.autoFollow && root && root !== this.follow) { this.follow = root; this.framed = false; this.emit(); }

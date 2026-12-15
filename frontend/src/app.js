@@ -351,6 +351,7 @@ export class App extends EventTarget {
     if (!draw) return;
     this.lastDraw = now;
     this.diagnostics.frame(now);
+    this.layers.feeds.setInteractive(!!this.controls.armed);
     this.replay.tick(now, dt);
     // A scene or a replayed episode has the table: the live layers wait until it is closed.
     if (this.scenes.active) this.sceneView.update(now, dt); else if (this.replay.active) this.replayScene.update(now); else this.layers.update(dt, now);

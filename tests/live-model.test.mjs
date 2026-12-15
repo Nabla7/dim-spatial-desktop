@@ -13,6 +13,52 @@ const {RobotLayer} = await import('../frontend/src/scene/viz/robot.js');
 const {Layers} = await import('../frontend/src/scene/layers.js');
 const {gateway} = await import('../frontend/src/data/gateway.js');
 
+test('hidden and non-live tables release visual streams, retain choices and resume once per key', t => {
+  const doc = globalThis.document = Object.assign(new EventTarget(), {hidden: true});
+  t.after(() => delete globalThis.document);
+  const subscriptions = [], bus = Object.assign(new EventTarget(), {live: true});
+  bus.subscribeDecoded = bus.subscribe = (key, options, receive) => {
+    const sub = {key, receive, close() { this.closed = true; }};
+    subscriptions.push(sub);
+    return sub;
+  };
+  const active = () => subscriptions.filter(sub => !sub.closed).map(sub => sub.key).sort();
+  const show = value => { doc.hidden = !value; doc.dispatchEvent(new Event('visibilitychange')); };
+  const blueprint = Object.assign(new EventTarget(), {name: 'test', runId: 'one', running: true,
+    topics: new Map(['tf', 'tf_static', 'scan', 'raw'].map(key => [key, {key, topic: '/' + key,
+      type: key.startsWith('tf') ? 'tf2_msgs.TFMessage' : 'sensor_msgs.PointCloud2'}]))});
+  const layers = new Layers({bus, blueprint, stage: {world: new THREE.Group(), materials: new Set(), clip: m => m},
+    theme: {three: {muted: new THREE.Color()}}});
+  t.after(() => layers.feeds.dispose());
+  layers.sync();
+  assert.deepEqual(active(), []);
+  assert.equal(layers.get('scan').visible, true);
+  assert.equal(layers.get('raw').visible, false);
+  show(true);
+  const original = subscriptions.find(sub => sub.key === 'tf');
+  const sample = {transforms: [{child_frame_id: 'base', header: {frame_id: 'world'},
+    transform: {translation: new THREE.Vector3(), rotation: new THREE.Quaternion()}}]};
+  original.receive(sample); assert(layers.tf.has('base'));
+  layers.sync(); bus.dispatchEvent(new Event('state'));
+  assert.equal(subscriptions.length, 3);
+  show(false); assert.deepEqual(active(), []); assert(!layers.tf.has('base'));
+  layers.toggle('scan', false); layers.toggle('raw', true);
+  assert.deepEqual(active(), []);
+  layers.feeds.setXrVisibility(true);
+  assert.deepEqual(active(), ['raw', 'tf', 'tf_static']);
+  original.receive(sample); assert(!layers.tf.has('base'));
+  show(true); show(false); assert.equal(subscriptions.length, 6);
+  layers.setTableVisible(false); assert.deepEqual(active(), []);
+  layers.feeds.setXrVisibility(null); show(true);
+  assert.deepEqual(active(), []);
+  layers.setTableVisible(true); assert.deepEqual(active(), ['raw', 'tf', 'tf_static']);
+  subscriptions.findLast(sub => sub.key === 'tf').receive(sample);
+  assert(layers.tf.has('base'));
+  blueprint.runId = 'two'; layers.sync();
+  assert(!layers.tf.has('base')); assert.deepEqual(active(), ['raw', 'tf', 'tf_static']);
+  layers.setTableVisible(false); assert.deepEqual(active(), []);
+});
+
 test('a publishing source does not cancel the gateway negotiation of a quiet viewer', () => {
   const app = {bus: new EventTarget(), blueprint: new EventTarget(),
     stage: {world: new THREE.Group()}, theme: {}};

@@ -9,12 +9,20 @@ export class Layer {
     this.visible = false; this.subscriptions = []; this.lastAt = 0; this.detail = '';
   }
 
-  get live() { return this.visible && performance.now() - this.lastAt < 2500; }
+  get live() { return this.object.visible && !!this.lastAt && performance.now() - this.lastAt < 2500; }
 
   setVisible(on) {
-    if (on === this.visible) return;
-    this.visible = on; this.object.visible = on;
-    if (on) { this.shownAt = performance.now(); this.start(); } else this.stop();
+    this.visible = on;
+    this.refresh();
+  }
+
+  // Keep the user's choice while the page is hidden or a replay owns the table.
+  refresh() {
+    const active = this.visible && this.layers.active;
+    if (active === this.object.visible) return;
+    this.object.visible = active;
+    if (active) { this.shownAt = performance.now(); this.start(); }
+    else { this.stop(); this.lastAt = 0; }
   }
 
   listen(subscription) { this.subscriptions.push(subscription); return subscription; }

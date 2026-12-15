@@ -27,6 +27,12 @@ export class CloudLayer extends Layer {
     }));
   }
 
+  stop() {
+    super.stop();
+    // A resumed sensor may be somewhere else. Never reproject the last scan there.
+    this.count = 0; this.geometry.setDrawRange(0, 0);
+  }
+
   setPoints(positions, intensity) {
     const count = Math.floor(positions.length / 3), geometry = this.geometry;
     if (!count) { geometry.setDrawRange(0, 0); this.count = 0; this.detail = '0 pts'; return; }
