@@ -320,8 +320,13 @@ export class ContextActions extends EventTarget {
       const actions = options.filter(o => o.target === this.focusId && o.verb !== 'navigate');
       const pick = actions.find(o => o.verb === 'pick');
       if (pick && !pick.reason) return pick;
-      const approach = pick?.via && actions.find(o => !o.reason && sameStep(o, pick.via));
-      return approach || actions.find(o => !o.reason) || pick || actions[0];
+      // After release the pickup may require a new stance. Its link can
+      // name a surface, so resolve it against all current choices. Never
+      // substitute travel or an unrelated approach for the focused pick.
+      const link = (pick || this.context.offers.find(o => o.verb === 'pick' && o.target === this.focusId))?.via;
+      const approach = link?.verb === 'approach' && options.find(o => sameStep(o, link));
+      if (approach && !approach.reason) return approach;
+      return actions.find(o => !o.reason) || approach || pick || actions[0];
     }
     // A provider can report many objects outside its working area. Never
     // turn the first rejection into a permanent instruction to the operator.
@@ -500,8 +505,10 @@ export class ContextActions extends EventTarget {
     }
     // After lining up, keep the same target selected. A new press is
     // required even when its pickup has just become available.
-    if (owned.choice.verb === 'approach' && this.objects.some(o => o.target === owned.choice.target))
-      this.focusId = owned.choice.target;
+    if (owned.choice.verb === 'approach') {
+      const target = owned.focus || owned.choice.target;
+      if (this.objects.some(o => o.target === target)) this.focusId = target;
+    }
     // A one-off action such as recovery can disappear as soon as it
     // succeeds. Only advertise a sequence the provider can still compile.
     const chain = [...this.recent, owned.choice].slice(-16);
@@ -521,6 +528,7 @@ export class ContextActions extends EventTarget {
     const menuTime = this.menu.menu_time_ms;
     const token = this.pending = {module: this.provider.module.id, runId: this.runId,
       menuTime, requestId: menuTime === undefined ? null : randomUUID(),
+      focus: this.focusId,
       choice: routine ? null : {verb: offer.verb, target: offer.target}};
     this.error = null; this.emit();
     const receipt = token.requestId ? {request_id: token.requestId, menu_time_ms: menuTime} : {};
@@ -544,7 +552,7 @@ export class ContextActions extends EventTarget {
       return;
     }
     if (token.seen && token.seen !== id) { this.breakSequence(); token.choice = null; }
-    this.owned = {id, choice: token.choice};
+    this.owned = {id, choice: token.choice, focus: token.focus};
     this.finishStep();
   }
 
