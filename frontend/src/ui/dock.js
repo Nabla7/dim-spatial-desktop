@@ -77,6 +77,7 @@ export class Dock extends EventTarget {
     if (!entry || old.closing) return this.open(panel, entry?.slot);
     panel.kept = old.kept; panel.free = old.free; panel.onKeep = old.onKeep;
     panel.group.position.copy(old.group.position); panel.group.quaternion.copy(old.group.quaternion);
+    panel.group.scale.copy(old.group.scale);
     panel.opened = old.opened; panel.closing = 0;
     entry.panel = panel; old.group.parent.add(panel.group);
     old.dispose();
@@ -133,27 +134,44 @@ export class Dock extends EventTarget {
       if (['bar', 'head', 'keys', 'deck'].includes(entry.slot) || entry.free) continue;
       sides[entry.slot.toLowerCase().includes('left') ? 'left' : 'right'].push(entry);
     }
-    for (const [side, entries] of Object.entries(sides)) {
-      const sign = side === 'left' ? -1 : 1;
+    // Both sides share one screen. Opposite columns must not cross: the panel
+    // painted on top can otherwise lose a click to a nearer part of its neighbour.
+    const groups = Object.entries(sides).map(([side, entries]) => {
       const {columns, closed} = flow(entries.map(entry => ({entry, height: entry.panel.height, kept: !!entry.panel.kept, order: entry.order})), available, GAP);
       for (const {entry} of closed) entry.panel.close();
+      return {sign: side === 'left' ? -1 : 1, columns};
+    });
+    const columns = groups.flatMap(group => group.columns);
+    const span = columns.reduce((sum, column) => sum + Math.max(...column.map(({entry}) => entry.panel.width)), 0);
+    const usable = Math.max(0.01, width - 2 * MARGIN);
+    const gap = Math.min(GAP * 1.5, usable / Math.max(1, columns.length * 4));
+    const room = usable - Math.max(0, columns.length - 1) * gap;
+    const scale = span > room ? room / span : 1;
+    // When tight, use flat panels. A tilted outer edge increases the projected width.
+    const flat = span * (1 + usable * Math.sin(7 * Math.PI / 180) / (2 * HUD_DISTANCE)) > room;
+    const fit = (entry, factor) => {
+      if (entry.panel.group.scale.x !== factor) entry.placed = false;
+      entry.panel.group.scale.setScalar(factor);
+    };
+    for (const {sign, columns} of groups) {
       // Where the next column's outer edge may be, as seen on the screen (metres at the HUD's distance).
       let bound = width / 2 - MARGIN;
       columns.forEach((column, index) => {
         let inner = bound, y = columnTop;
         for (const {entry} of column) {
-          const panel = entry.panel, half = panel.width / 2;
+          const panel = entry.panel, half = panel.width * scale / 2;
+          fit(entry, scale);
           // The column at the edge is turned toward the viewer, a wide panel less; the ones beside it hardly.
-          const turn = THREE.MathUtils.degToRad(index ? 2.5 : 7 * Math.min(1, 0.46 / panel.width)), near = half * Math.sin(turn) / HUD_DISTANCE;
+          const turn = flat ? 0 : THREE.MathUtils.degToRad(index ? 2.5 : 7 * Math.min(1, 0.46 / panel.width)), near = half * Math.sin(turn) / HUD_DISTANCE;
           // A turned panel's outer edge is nearer the eye and so looks further out: the panel is put where
           // that edge is seen at the bound, and its inner edge (further away, so further in) bounds the next column.
           const centre = bound * (1 - near) - half * Math.cos(turn);
-          entry.position.set(sign * centre, y - panel.height / 2, -HUD_DISTANCE);
+          entry.position.set(sign * centre, y - panel.height * scale / 2, -HUD_DISTANCE);
           entry.quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -sign * turn);
           inner = Math.min(inner, (centre - half * Math.cos(turn)) / (1 + near));
-          y -= panel.height + GAP;
+          y -= panel.height * scale + GAP;
         }
-        bound = inner - GAP * 1.5;
+        bound = inner - gap;
       });
     }
     let deckBase = bottom + (barHeight ? barHeight + GAP : 0);
@@ -167,6 +185,9 @@ export class Dock extends EventTarget {
       if (entry.slot === 'bar') { entry.position.set(0, bottom + entry.panel.height / 2, -HUD_DISTANCE); entry.quaternion.identity(); }
       if (entry.slot === 'head') { entry.position.set(0, top - entry.panel.height / 2, -HUD_DISTANCE); entry.quaternion.identity(); }
       if (entry.slot === 'keys') { entry.position.set(0, bottom + low + entry.panel.height / 2, -HUD_DISTANCE); entry.quaternion.identity(); }
+      if (['bar', 'head', 'keys', 'deck'].includes(entry.slot)) {
+        fit(entry, Math.min(1, usable * -entry.position.z / (HUD_DISTANCE * entry.panel.width)));
+      }
     }
   }
 
@@ -181,6 +202,7 @@ export class Dock extends EventTarget {
     // Decks lie one behind the other up their own slope (0.75 rad back from upright).
     let edge = 0, first = null;
     for (const entry of live) {
+      entry.panel.group.scale.setScalar(1);
       if (entry.slot === 'deck') {
         first ??= entry.panel.height / 2;
         const along = edge + entry.panel.height / 2 - first;
