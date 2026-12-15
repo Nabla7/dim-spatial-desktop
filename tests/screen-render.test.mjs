@@ -55,7 +55,7 @@ test('skipping screen draws never skips pointer, native, XR or drive servicing',
     nativeScene: {update: count('native')}, pointers: {update: count('pointer')},
     diagnostics: {frame: count('frame'), submitted: count('submitted')},
     replay: {tick() {}}, stage: {update: count('stage')}, renderFlat: count('draw'),
-    orbit: {update() {}}, layers: {update() {}, feeds: {setInteractive() {}}}, actionView: {update() {}}, dock: {update() {}}, backdrop: {update() {}},
+    orbit: {update() {}}, layers: {update() {}, feeds: {setInteractive() {}, update() {}}}, actionView: {update() {}}, dock: {update() {}}, backdrop: {update() {}},
   });
   for (let i = 0; i < 120; i++) app.frame(i * 1000 / 120);
   assert.deepEqual(calls, {drive: 120, xr: 120, native: 120, pointer: 120, draw: 60, frame: 60, submitted: 60, stage: 60});

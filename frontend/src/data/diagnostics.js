@@ -53,6 +53,8 @@ export class Diagnostics extends EventTarget {
     if (watch) {
       if (watch.subscription !== feed.subscription) {
         watch.stopLatency?.();
+        watch.lastShown = null; watch.lastRtp = undefined; watch.textureUpdated = false;
+        this.previous?.delete(feed.key);
         watch.subscription = feed.subscription;
         watch.stopLatency = feed.subscription?.watchVideoLatency?.(feed.video);
       }
@@ -129,6 +131,11 @@ export class Diagnostics extends EventTarget {
       this.previous.set(feed.key, {...counters, receiver: received?.id, subscription: stats?.id});
       const latency = feed.subscription?.videoLatency?.(10000) ?? null;
       return {key: feed.key, width: feed.video.videoWidth, height: feed.video.videoHeight,
+        generation: feed.generation, retries: feed.retries, state: feed.subscription?.state ?? 'idle',
+        channel: feed.subscription?.channel?.readyState ?? null, track: track?.readyState ?? null,
+        acceptedMs: feed.acceptedAt == null ? null : feed.acceptedAt - feed.openedAt,
+        firstFrameMs: feed.firstFrameAt == null ? null : feed.firstFrameAt - feed.openedAt,
+        error: feed.error ?? null,
         // Measure this stream's input directly; the optional topic counter may be absent or stale.
         sourceFps: sameSubscription ? rate(previous?.input, counters.input, seconds) : null,
         sentFps: sameSubscription ? rate(previous?.sent, counters.sent, seconds) : null,

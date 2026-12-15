@@ -104,3 +104,63 @@ test('compressed video uses the native video decoder and presets survive manager
   feeds.setQuality(feed, 'latency');
   assert.equal(JSON.parse([...storage.values()][0])[feed.key], 'latency');
 });
+
+test('a resumed view attaches its accepted track before the first metadata message and ignores stale acceptance', async t => {
+  const {feeds, subscriptions, hidden} = setup(t), feed = feeds.acquire(topic('head'));
+  subscriptions[0].mediaStream = {old: true};
+  hidden(true); hidden(false);
+  subscriptions[1].mediaStream = {new: true};
+  await Promise.resolve();
+  assert.equal(feed.video.srcObject, subscriptions[1].mediaStream);
+  assert(feed.acceptedAt >= feed.openedAt);
+  hidden(true);
+  assert.equal(feed.video.srcObject, null);
+  assert.equal(feed.acceptedAt, null);
+});
+
+test('missing gateway stream and stalled decode recover with backoff and playback clears it', async t => {
+  let now = 100, decoded = 0;
+  t.mock.method(performance, 'now', () => now);
+  const {feeds, subscriptions, hidden} = setup(t), feed = feeds.acquire(topic('head'));
+  Object.assign(feed.video, {getVideoPlaybackQuality: () => ({totalVideoFrames: decoded})});
+  const advance = async ticks => {
+    await Promise.resolve();
+    for (let i = 0; i < ticks; i++) {
+      const sub = subscriptions.at(-1);
+      sub.state = 'open'; sub.channel = {readyState: 'open'};
+      if (subscriptions.length > 1) {
+        sub.gatewayStats = {stats: {sent: 1 + i}};
+        sub.callback({mediaStream: sub.mediaStream ??= {}, video: {width: 640}});
+      }
+      feeds.update(now += 250);
+    }
+  };
+  await advance(12);
+  assert.equal(subscriptions.length, 2); assert(subscriptions[0].closed);
+  assert.equal(feed.retries, 1);
+  await advance(23); assert.equal(subscriptions.length, 2);
+  await advance(1); assert.equal(subscriptions.length, 3); assert.equal(feed.retries, 2);
+  Object.assign(feed.video, {readyState: 2, videoWidth: 640});
+  decoded++; await advance(1);
+  assert.equal(feed.retries, 0); assert.equal(feed.lastAt, now);
+  const firstFrame = feed.firstFrameAt;
+  decoded++; await advance(1); assert.equal(feed.firstFrameAt, firstFrame);
+  hidden(true); feeds.update(now + 60000);
+  assert.equal(subscriptions.length, 3); assert.equal(feed.firstFrameAt, null);
+});
+
+test('camera recovery leaves negotiation, inactive sources, rejection and disconnected peers alone', t => {
+  const {feeds, subscriptions} = setup(t), feed = feeds.acquire(topic('head')), sub = subscriptions[0];
+  const start = feed.openedAt;
+  const advance = turn => {
+    for (let i = 0; i < 80; i++) feeds.update(start + (turn * 80 + i) * 250);
+    assert.equal(subscriptions.length, 1);
+  };
+  sub.state = 'connecting'; advance(0);
+  sub.channel = {readyState: 'connecting'}; advance(1);
+  sub.state = 'open'; sub.channel.readyState = 'open'; sub.gatewayStats = {stats: {sent: 0}}; advance(2);
+  sub.state = 'rejected'; sub.rejectionReason = 'unavailable'; advance(3); assert.equal(feed.error, 'unavailable');
+  feeds.bus.live = false; sub.state = 'open'; sub.channel.readyState = 'closed'; advance(4);
+  feeds.bus.live = true; feeds.update(start + 105000);
+  assert.equal(subscriptions.length, 1);
+});

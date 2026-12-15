@@ -66,7 +66,7 @@ function build(app, topic, state, again) {
     ],
     draw(ui, content) {
       ui.ctx.fillStyle = ui.tone('bg', 0.9); ui.ctx.fillRect(content.x, content.y, content.w, content.h);
-      if (!playing) ui.empty(content, feed.error || 'Waiting for the first frame…');
+      if (!playing) ui.empty(content, feed.error || (feed.retries ? 'Reconnecting camera…' : 'Waiting for the first frame…'));
     },
   });
   const picture = new THREE.Mesh(new THREE.PlaneGeometry(width - 2 * EDGE, height - TITLE - EDGE), new THREE.MeshBasicMaterial({map: feed.texture, toneMapped: false}));
@@ -83,7 +83,7 @@ function build(app, topic, state, again) {
     picture.material.color.setScalar(stalled ? 0.4 : 1);
     // The gateway's encoder changes the picture's size as the link allows, and rounds it: only another shape counts.
     if (ready && Math.abs(video.videoWidth / video.videoHeight / state.aspect - 1) > 0.04) { state.aspect = video.videoWidth / video.videoHeight; resize(); }
-    const next = `${picture.visible}|${stalled}|${video.videoWidth}x${video.videoHeight}`;
+    const next = `${picture.visible}|${stalled}|${video.videoWidth}x${video.videoHeight}|${feed.error}|${feed.retries}`;
     if (next === shown) return;
     shown = next;
     panel.tag = !ready ? '' : stalled ? 'NO FRAMES' : `${video.videoWidth}×${video.videoHeight}`;

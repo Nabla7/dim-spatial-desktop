@@ -61,7 +61,7 @@ test('video latency observation follows receivers across hiding and resubscribin
 test('viewer telemetry measures display separately from gateway sends and unavailable browser counters', async () => {
   const diagnostics = Object.create(Diagnostics.prototype), feed = {key: 'camera', video: {videoWidth: 640, videoHeight: 480}, subscription: {gatewayStats: {id: 1, stats: {received: 120, sent: 90}}}};
   diagnostics.id = 'viewer'; diagnostics.lastSample = performance.now() - 2000; diagnostics.intervals = [20, 20, 20];
-  diagnostics.watches = new Map([[feed, {shown: 11, lastShown: performance.now() - 500, handle: 1}]]);
+  diagnostics.watches = new Map([[feed, {subscription: feed.subscription, shown: 11, lastShown: performance.now() - 500, handle: 1}]]);
   diagnostics.previous = new Map([['camera', {shown: 5, input: 60, sent: 30, subscription: 1}]]);
   diagnostics.app = {bus: {client: null, state: 'connected'}, xr: {presenting: true}, blueprint: {topics: new Map([['camera', {hz: 0}]]), runId: 'test'}, layers: {feeds: {feeds: new Map([['camera', feed]])}}};
   diagnostics.app.bus.client = {stats: {depth: {gateway: {key: 'depth', opts: {bandwidthPriority: 0.25}, allocation: {demandBytesPerSec: 20e6, budgetBytesPerSec: 1e6}}}}};
