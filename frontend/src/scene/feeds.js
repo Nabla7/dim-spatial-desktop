@@ -14,7 +14,9 @@ export class Feeds extends EventTarget {
     this.main = null; this.interactive = false; this.xrVisible = null;
     this.hidden = !!doc?.hidden; this.nextCheck = 0;
     try { this.qualities = JSON.parse(storage?.getItem(QUALITY_KEY) || '{}') || {}; } catch { this.qualities = {}; }
-    this.onVisibility = () => this.refreshVisibility();
+    // Hide immediately. On return the SDK's own visibility listener may drop the
+    // current peer. Wait until a visible draw with a live bus before subscribing.
+    this.onVisibility = () => { if (doc.hidden) this.refreshVisibility(); };
     doc?.addEventListener('visibilitychange', this.onVisibility);
   }
 
@@ -71,7 +73,9 @@ export class Feeds extends EventTarget {
   // Like Controller, check playback while drawing. Metadata can arrive without a
   // decoded picture. A quiet source or a pending SDK negotiation is not a failure.
   update(now) {
-    if (this.hidden || this.bus.live === false || now < this.nextCheck) return;
+    if (this.bus.live === false) return;
+    if (this.hidden) this.refreshVisibility();
+    if (this.hidden || now < this.nextCheck) return;
     const resumed = now - this.nextCheck > 1500;
     this.nextCheck = now + 250;
     for (const feed of this.feeds.values()) {

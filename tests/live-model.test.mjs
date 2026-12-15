@@ -23,7 +23,7 @@ test('hidden and non-live tables release visual streams, retain choices and resu
     return sub;
   };
   const active = () => subscriptions.filter(sub => !sub.closed).map(sub => sub.key).sort();
-  const show = value => { doc.hidden = !value; doc.dispatchEvent(new Event('visibilitychange')); };
+  const show = value => { doc.hidden = !value; doc.dispatchEvent(new Event('visibilitychange')); layers.feeds.update(performance.now()); };
   const blueprint = Object.assign(new EventTarget(), {name: 'test', runId: 'one', running: true,
     topics: new Map(['tf', 'tf_static', 'scan', 'raw'].map(key => [key, {key, topic: '/' + key,
       type: key.startsWith('tf') ? 'tf2_msgs.TFMessage' : 'sensor_msgs.PointCloud2'}]))});

@@ -55,7 +55,23 @@ test('hidden pages release video; a visible XR session overrides DOM visibility'
   hidden(false); hidden(true); assert.equal(subscriptions.length, 2); assert.equal(subscriptions[1].closed, false);
   feeds.setXrVisibility(false); assert.equal(subscriptions[1].closed, true);
   feeds.setXrVisibility(null); assert.equal(subscriptions.length, 2);
-  hidden(false); assert.equal(subscriptions.length, 3);
+  hidden(false); feeds.update(performance.now()); assert.equal(subscriptions.length, 3);
+});
+
+test('return from a hidden tab waits for the SDK to replace its peer before opening any media', t => {
+  const {feeds, subscriptions, hidden} = setup(t);
+  feeds.bus.live = true;
+  const feed = feeds.acquire(topic('head'));
+  hidden(true);
+  // The SDK registers this handler after the app, once the async connect finishes.
+  feeds.document.addEventListener('visibilitychange', () => { feeds.bus.live = false; });
+  hidden(false);
+  assert.equal(subscriptions.length, 1);
+  feeds.update(100); assert.equal(subscriptions.length, 1);
+  feeds.bus.live = true; feeds.update(200); feeds.update(250);
+  assert.equal(subscriptions.length, 2);
+  assert.equal(feed.subscription, subscriptions[1]);
+  assert.equal(subscriptions[0].closed, true);
 });
 
 test('teleop promotes previews and removes buffered playout with a fresh receiver', t => {
@@ -92,7 +108,7 @@ test('a rejected update cannot resurrect a subscription hidden or superseded mea
   feeds.setQuality(feed, 'latency'); hidden(true); reject(new Error('old receiver'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(subscriptions.length, 1); assert.equal(feed.subscription, null);
-  hidden(false);
+  hidden(false); feeds.update(performance.now());
   assert.deepEqual(feed.options.maxResolution, [640, 360]);
   assert.equal(subscriptions.length, 2);
 });
@@ -108,7 +124,7 @@ test('compressed video uses the native video decoder and presets survive manager
 test('a resumed view attaches its accepted track before the first metadata message and ignores stale acceptance', async t => {
   const {feeds, subscriptions, hidden} = setup(t), feed = feeds.acquire(topic('head'));
   subscriptions[0].mediaStream = {old: true};
-  hidden(true); hidden(false);
+  hidden(true); hidden(false); feeds.update(performance.now());
   subscriptions[1].mediaStream = {new: true};
   await Promise.resolve();
   assert.equal(feed.video.srcObject, subscriptions[1].mediaStream);
