@@ -912,3 +912,46 @@ test('observed collections are ordered and unambiguous through a menu update', (
     assert.throws(() => read({collections}), /observed objects/);
   assert.throws(() => read({collection:'tray', collections:['table']}), /observed objects/);
 });
+
+test('X follows the focused pickup’s current surface before a second grasp', async t => {
+  const {post, model, controls, calls, x} = setup(t);
+  const object = {target:'crate',name:'Crate',position:[2,0,1],distance_m:0.6};
+  const pickup = {...action('pick','crate','empty','loaded'),reason:'Line up',
+    via:{verb:'approach',target:'shelf'}};
+  const shelf = action('approach','shelf','placed','empty');
+  const unrelated = action('approach','bench','placed','empty');
+  const show = (step,link=pickup) => post({...menu,context:{...menu.context,
+    state:'placed',objects:[object],offers:[unrelated,link,step]}});
+  controls.arm(true);
+  show(shelf);
+  model.focusObject('crate','r1');
+  assert.equal(model.choice?.target,'shelf');
+  show({...shelf,reason:'Hand still touching'});
+  x(); await tick();
+  show({...shelf,verb:'navigate'}, {...pickup,via:{verb:'navigate',target:'shelf'}});
+  x(); await tick();
+  assert.equal(calls.length,0);
+  show(shelf);
+  x(); await tick();
+  assert.deepEqual(calls.map(c => c.kwargs),[{verb:'approach',target:'shelf',revision:'r1'}]);
+  const receipt = resultFor('ticket',shelf);
+  post({...receipt,context:{...menu.context,revision:'r2',objects:[object],
+    offers:[action('slide','other','empty','empty'),{...pickup,reason:null}]}});
+  await tick();
+  assert.equal(model.focusId,'crate');
+  assert.equal(model.choice?.verb,'pick');
+  assert.equal(calls.length,1);
+  x(); await tick();
+  assert.deepEqual(calls[1].kwargs,{verb:'pick',target:'crate',revision:'r2'});
+});
+
+test('direct pickup wins over its line-up even when the surface has another ID', async t => {
+  const {post, model, controls, calls, x} = setup(t);
+  const object = {target:'bin',name:'Bin',position:[0,0,1],distance_m:0.6};
+  const step = {...action('pick','bin','empty','loaded'), via:{verb:'approach',target:'bench'}};
+  post({...menu,context:{...menu.context,objects:[object],offers:[action('approach','bench','empty','empty'),step]}});
+  controls.arm(true);
+  model.focusObject('bin','r1');
+  x(); await tick();
+  assert.deepEqual(calls.map(c => c.kwargs),[{verb:'pick',target:'bin',revision:'r1'}]);
+});
