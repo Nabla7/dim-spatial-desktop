@@ -23,6 +23,8 @@ export function cloudMaterial(stage, size) {
   const upstreamBeforeRender = material.onBeforeRender;
   material.onBeforeRender = (renderer, scene, camera) => {
     upstreamBeforeRender(renderer, scene, camera);
+    // Cull before rasterizing sprites. Fragment clipping still defines the exact hexagon.
+    stage.cloudBounds(u.uClipMin.value, u.uClipMax.value, u.uSize.value);
     const map = stage.world.matrixWorld;
     inverse.copy(map).invert();
     u.mapView.value.multiplyMatrices(camera.matrixWorldInverse, map);

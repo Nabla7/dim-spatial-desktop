@@ -154,6 +154,20 @@ export class Stage {
   toRobot(point) { return this.world.worldToLocal(point); }
   toScene(point) { return this.world.localToWorld(point); }
 
+  // Enclose the six sides at any yaw in fixed map coordinates. The vertex shader
+  // tests the unsnapped point, so allow a cell at the edges. There is no floor.
+  cloudBounds(min, max, cell) {
+    min.setScalar(-1e9); max.setScalar(1e9);
+    if (this.lifeSize || !this.clipping) return;
+    const {center, scale} = this.view, span = this.radius / scale + cell;
+    min.set(center.x - span, center.y - span, min.z);
+    max.set(center.x + span, center.y + span, center.z + this.lidHeight() + cell);
+  }
+
+  lidHeight() {
+    return Math.min(this.volume / this.view.scale, Number.isFinite(this.ceiling) ? this.ceiling : Infinity);
+  }
+
   apply() {
     const {center, scale, yaw} = this.view;
     this.world.matrix.makeRotationY(yaw).scale(new THREE.Vector3(scale, scale, scale)).multiply(BASIS)
@@ -170,7 +184,7 @@ export class Stage {
       point.set(Math.sin(a) * apothem, 0, Math.cos(a) * apothem).applyMatrix4(this.root.matrixWorld);
       this.clipPlanes[i].setFromNormalAndCoplanarPoint(normal.applyMatrix3(rotation).normalize(), point);
     }
-    const lid = Math.min(this.volume, Number.isFinite(this.ceiling) ? this.ceiling * scale : Infinity);
+    const lid = this.lidHeight() * scale;
     normal.set(0, -1, 0).applyMatrix3(rotation).normalize(); point.set(0, lid, 0).applyMatrix4(this.root.matrixWorld);
     this.clipPlanes[SIDES].setFromNormalAndCoplanarPoint(normal, point);
   }
