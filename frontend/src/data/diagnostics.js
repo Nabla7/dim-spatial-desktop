@@ -179,7 +179,8 @@ export class Diagnostics extends EventTarget {
           gateway: publisher.gatewayStats?.stats,
         })),
       } : null,
-      display: {fps: elapsed > 0 ? intervals.length * 1000 / elapsed : null, frameMsP95: percentile(intervals, 0.95)},
+      display: {fps: elapsed > 0 ? intervals.length * 1000 / elapsed : null, frameMsP95: percentile(intervals, 0.95),
+        width: app.renderer?.domElement.width, height: app.renderer?.domElement.height},
       streams: Object.values(client?.stats || {}).map(entry => entry.gateway).filter(Boolean).map(stream => ({
         key: stream.key, type: stream.type, channel: stream.opts?.channel, encoding: stream.opts?.encoding,
         maxHz: stream.opts?.maxHz, bandwidthPriority: stream.opts?.bandwidthPriority, allocation: stream.allocation,
@@ -200,7 +201,7 @@ export class Diagnostics extends EventTarget {
       // count every watched/hidden panel as an XR submission on every display tick.
       if (!watch.textureUpdated) continue;
       watch.textureUpdated = false;
-      feed.subscription.traceVideoFrame?.(watch.textureRtp, immersive ? 'video.xr_submit' : 'video.render_submit', {physical_display: false, correlation_basis:'latest_uploaded_frame'});
+      feed.subscription?.traceVideoFrame?.(watch.textureRtp, immersive ? 'video.xr_submit' : 'video.render_submit', {physical_display: false, correlation_basis:'latest_uploaded_frame'});
     }
   }
 

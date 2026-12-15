@@ -40,13 +40,20 @@ import {watchRecord} from './panels/record.js';
 
 const TABLE = new THREE.Vector3(0, 0.95, 0), FOV = 50;
 
+// Keep logical coordinates (HUD layout, pointer hits) independent of the GPU budget.
+export function sizeScreen(renderer, width, height, density) {
+  const ratio = Math.min(density, 2, Math.sqrt(1920 * 1080 / (width * height)));
+  renderer.setDrawingBufferSize(width, height, ratio);
+  renderer.domElement.style.width = width + 'px';
+  renderer.domElement.style.height = height + 'px';
+}
+
 export class App extends EventTarget {
   async start() {
     this.theme = new Theme();
     await this.theme.fontsReady();
     const renderer = this.renderer = new THREE.WebGLRenderer({antialias: true, alpha: true, powerPreference: 'high-performance'});
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.setSize(innerWidth, innerHeight);
+    sizeScreen(renderer, innerWidth, innerHeight, devicePixelRatio);
     renderer.setClearColor(0x000000, 0);
     renderer.localClippingEnabled = true;
     renderer.xr.enabled = true;
@@ -115,7 +122,7 @@ export class App extends EventTarget {
       for (const pad of gone) this.toast(`Gamepad ${pad.id} is gone: the browser gives it to this page no more.`, 'warn', 8);
       this.controls.emit();
     };
-    this.toasts = []; this.selected = null; this.last = performance.now();
+    this.toasts = []; this.selected = null; this.last = this.lastDraw = performance.now();
 
     openShell(this);
     watchReplay(this);
@@ -213,7 +220,7 @@ export class App extends EventTarget {
   resize() {
     if (this.renderer.xr.isPresenting) return;
     this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix();
-    this.renderer.setSize(innerWidth, innerHeight);
+    sizeScreen(this.renderer, innerWidth, innerHeight, devicePixelRatio);
     this.dock.layout();
   }
 
@@ -313,20 +320,37 @@ export class App extends EventTarget {
     this.viewer = {head: head.clone(), yaw};
   }
 
+  // Schedule against the browser timestamp to avoid jitter from work earlier in
+  // the callback. Keep fractional time at 90/144 Hz and never replay missed frames.
+  drawDue(time, xrFrame) {
+    if (xrFrame || this.xr.presenting) { this.nextDraw = null; return true; }
+    if (document.hidden) { this.nextDraw = null; return false; }
+    const interval = 1000 / (document.hasFocus() || this.controls.armed ? 60 : 30);
+    if (this.nextDraw == null || interval !== this.interval || time - this.nextDraw >= interval) this.nextDraw = time;
+    this.interval = interval;
+    if (time + 0.5 < this.nextDraw) return false;
+    this.nextDraw += interval;
+    return true;
+  }
+
   frame(time, xrFrame) {
-    const now = performance.now(), dt = Math.min(0.1, (now - this.last) / 1000);
-    this.diagnostics.frame(now);
+    const now = performance.now(), inputDt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
+    const draw = this.drawDue(time, xrFrame), dt = Math.min(0.1, (now - this.lastDraw) / 1000);
     if (this.toasts.length && this.toasts[this.toasts.length - 1].until < now) { this.toasts = this.toasts.filter(toast => toast.until >= now); this.dispatchEvent(new Event('toast')); }
     if (xrFrame) { this.xr.place(xrFrame); this.hands.update(xrFrame, this.renderer.xr.getReferenceSpace()); }
-    else if (!this.sceneView.walk.on && !this.xr.native) this.orbit.update();   // a viewer inside a scene holds the camera
-    this.stage.update(time / 1000, dt);
-    this.nativeScene.update(dt);
-    if (!this.xr.native) this.pointers.update(dt, xrFrame, this.theme.three.primary);
+    else if (draw && !this.sceneView.walk.on && !this.xr.native) this.orbit.update();
+    if (draw) this.stage.update(time / 1000, dt);
+    this.nativeScene.update(inputDt);
+    if (!this.xr.native) this.pointers.update(inputDt, xrFrame, this.theme.three.primary);
     const native = this.controls.xr.inputKind === 'native';
     this.controls.xr.frame(native ? this.nativeInput.frame() : xrFrame,
       native ? this.nativeInput.reference : this.renderer.xr.getReferenceSpace(), now);
     this.controls.tick(now);
+    // Input, command expiry and stop handling run on every callback, including skipped draws.
+    if (!draw) return;
+    this.lastDraw = now;
+    this.diagnostics.frame(now);
     this.replay.tick(now, dt);
     // A scene or a replayed episode has the table: the live layers wait until it is closed.
     if (this.scenes.active) this.sceneView.update(now, dt); else if (this.replay.active) this.replayScene.update(now); else this.layers.update(dt, now);
