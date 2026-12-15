@@ -270,3 +270,35 @@ test('a late choices reply cannot populate the next run', async t => {
   finish({ok: true, result: ['old_mode']}); await pending;
   assert.deepEqual(tasks.tasks, []); assert.equal(tasks.loaded, false);
 });
+
+
+test('direct activation uses one press, never fires on refresh and respects interlocks', async t => {
+  const {tasks, controls, calls, setStatus} = setup(t);
+  const value = {armed: false, dry_run: true, motor_output_enabled: false,
+    preview: {direct_activation: true, stage: 'preview', activation_blocked: null}};
+  setStatus(value);
+  await tasks.refresh();
+  const task = tasks.tasks[0];
+  Object.assign(task.commands, {arm: {}, engage_policy: {}, set_dry_run: {}, stop_motion: {}});
+  const lifecycle = () => tasks.lifecycle(task);
+  assert.deepEqual(lifecycle().map(a => a.label), ['ACTIVATE', 'STOP MOTION', 'DEACTIVATE']);
+  assert.equal(await tasks.invoke(task, 'activate'), false);
+  controls.armed = true;
+  for (const delta of [{activation_blocked: 'Waiting'}, {checking_ownership: true}]) {
+    setStatus({...value, preview: {...value.preview, ...delta}});
+    await tasks.refresh();
+    assert.equal(await tasks.invoke(task, 'activate'), false);
+  }
+  setStatus(value);
+  await tasks.refresh();
+  assert.equal(lifecycle()[0].enabled, true);
+  assert.equal(await tasks.invoke(task, 'activate'), true);
+  for (const stage of ['aligning', 'holding', 'blending', 'tracking']) {
+    setStatus({...value, armed: true, dry_run: false, motor_output_enabled: true,
+      preview: {...value.preview, stage, engagement_blocked: null, policy_output_enabled: false}});
+    await tasks.refresh();
+    assert.equal(lifecycle()[0].enabled, false);
+    assert.equal(await tasks.invoke(task, 'engage_policy'), false);
+  }
+  assert.deepEqual(calls.map(c => c.args.method).filter(m => m && m !== 'status'), ['activate']);
+});

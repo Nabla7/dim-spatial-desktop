@@ -54,11 +54,14 @@ export function openControl(app, {compact = false} = {}) {
           const phase = words(p.stage || value.commissioning || 'preview');
           if (p.stage === 'aligning' && p.posture_steps > 0) {
             note(`${phase} · ${Math.floor(100 * p.posture_step / p.posture_steps)}%`);
+          } else if (p.direct_activation) {
+            if (p.activation_pending) note('Checking standing balance');
+            else if (p.stage === 'blending') note('Starting policy');
           } else {
             note(Number.isInteger(p.samples) ? `${phase} · ${p.samples} samples` : phase);
           }
           const blocked = value.dry_run === false && !p.policy_output_enabled ? p.engagement_blocked : p.activation_blocked;
-          if (blocked && blocked !== value.reason && blocked !== fault) note(blocked, 'warn');
+          if (!p.activation_pending && blocked && blocked !== value.reason && blocked !== fault) note(blocked, 'warn');
         }
         if (value.reference_mode) note(`Mode: ${words(value.reference_mode)}${value.tracking_paused ? ' · tracking paused' : ''}`, 'info');
         if (value.reason && value.reason !== fault) note(value.reason, 'warn');

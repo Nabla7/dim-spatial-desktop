@@ -81,8 +81,9 @@ export class TaskControls {
         v.preview.stage !== 'holding' || v.preview.engagement_blocked !== null)) return false;
     if (hasPreview(v)) {
       if (method === 'set_dry_run') return false;
+      if (v.preview.direct_activation && (method === 'arm' || method === 'engage_policy')) return false;
       if (method === 'arm' && (v.dry_run !== true || v.armed !== false || v.arming || v.arm_pending)) return false;
-      if (method === 'activate' && (v.dry_run !== true || v.armed !== true || v.arming || v.arm_pending ||
+      if (method === 'activate' && (v.dry_run !== true || v.armed !== !v.preview.direct_activation || v.arming || v.arm_pending ||
           v.preview.checking_ownership || v.preview.activation_blocked !== null)) return false;
     }
     return this.tasks.includes(task) && !!task.commands[method] && this.controls.armed
@@ -91,7 +92,7 @@ export class TaskControls {
   }
 
   lifecycle(task) {
-    const preview = hasPreview(task.value);
+    const preview = hasPreview(task.value) && !task.value.preview.direct_activation;
     const staged = preview && task.commands.engage_policy && 'engagement_blocked' in task.value.preview;
     const active = task.value?.armed || task.value?.arming || task.value?.arm_pending;
     return [
