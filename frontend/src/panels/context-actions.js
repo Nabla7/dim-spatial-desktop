@@ -176,7 +176,9 @@ export function drawActionControls(app, ui, box) {
         {id: 'preview:' + key(trip) + ':' + revision, size: SIZE.sm, align: 'left', sub: trip.object_name});
       return;
     }
-    const unavailable = !model.stale && context.offers.length && context.offers.every(o => o.reason);
+    // A dedicated control (e.g. Home) can own the one remaining operation.
+    // Explain the next step instead of sending the user to an empty selection.
+    const unavailable = !model.stale && context.offers.length && (model.choices ?? context.offers).every(o => o.reason);
     ui.wrap(message || (unavailable && context.detail) || 'Select a marked object to see its actions.', box, {size: SIZE.sm, maxLines: 2});
     return;
   }

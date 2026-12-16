@@ -126,7 +126,7 @@ export class Controls extends EventTarget {
     this.emit();
   }
 
-  get any() { return this.contextual.available || this.tasks.providers.length > 0 || this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
+  get any() { return !!this.armHome?.provider || this.contextual.available || this.tasks.providers.length > 0 || this.xr.available || this.drives.length + this.numbers.length + this.switches.length + this.goals.length + this.joints.length + this.actions.length > 0; }
 
   get settingNumbers() { const keys = this.motionSpeeds.keys; return this.numbers.filter(target => !keys.has(target.key)); }
 

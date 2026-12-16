@@ -1,61 +1,140 @@
-// Optional arm-home protocol. Pose values and motion ownership remain on the backend.
+// Optional arm-home protocol. The controller owns the motion and decides whether it can start.
 import {gateway} from './gateway.js';
 
 export const armHomeProvider = modules => modules.find(module =>
   ['home_arms', 'cancel_arm_home', 'get_arm_home_status'].every(name => module.rpcs.some(rpc => rpc.name === name))) || null;
 
+const acceptsExecutionId = provider =>
+  provider.rpcs.find(r => r.name === 'cancel_arm_home')?.params?.some(p => p.name === 'execution_id');
+
 export class ArmHome {
-  constructor(controls) { this.controls = controls; this.provider = null; this.active = false; this.busy = false; this.status = null; this.error = null; this.timer = null; this.cancelled = false; }
-  discover(modules) {
-    const provider = armHomeProvider(modules);
-    if (provider?.id !== this.provider?.id) { clearTimeout(this.timer); this.active = this.busy = false; this.status = null; this.error = null; }
-    this.provider = provider;
+  constructor(controls) {
+    this.controls = controls; this.provider = null; this.request = null;
+    this.active = this.busy = false; this.status = this.error = this.timer = null;
   }
-  async call(provider, method) {
-    const answer = await gateway.callRpc(provider.id, method, {});
-    if (!answer.ok) throw new Error(answer.error || `${method} failed`);
+
+  discover(modules) {
+    const provider = armHomeProvider(modules), runId = this.controls.app.blueprint?.runId;
+    if (provider?.id !== this.provider?.id || runId !== this.runId) {
+      clearTimeout(this.timer); this.request = null; this.active = this.busy = false;
+      this.status = this.error = null;
+    }
+    this.provider = provider; this.runId = runId;
+  }
+
+  get enabled() { return this.canSend && !this.busy; }
+
+  get canSend() {
+    const c = this.controls;
+    return !!this.provider && c.armed && !c.estopLatched && c.app.blueprint?.runId === this.runId
+      && c.bus?.live !== false && !c.app.replay?.active && !c.app.scenes?.active;
+  }
+
+  get message() {
+    if (this.error) return this.error;
+    if (!this.active) return '';
+    if (this.request?.cancelled) return 'Stopping arm return…';
+    return this.status?.detail || (this.status?.phase ? 'Returning home · ' + this.status.phase : 'Returning arms home…');
+  }
+
+  async call(request, method) {
+    const {provider, runId, id} = request;
+    const scoped = method === 'cancel_arm_home' && id && acceptsExecutionId(provider);
+    const answer = await gateway.callRpc(provider.id, method, scoped ? {execution_id: id} : {}, {runId});
+    if (!answer.ok) throw new Error(answer.error || method + ' failed');
     return answer.result;
   }
+
   async start() {
-    if (!this.controls.armed || !this.provider || this.busy || this.active) return;
-    const provider = this.provider;
-    this.controls.xr.stop('returning_home');
-    for (const source of ['pad', 'keys', 'sticks']) this.controls.setInput(source, 0, 0, 0);
-    this.active = this.busy = true; this.cancelled = false; this.error = null; this.controls.emit();
+    if (!this.enabled || this.active) return;
+    const c = this.controls;
+    const request = this.request = {provider: this.provider, runId: this.runId, cancelled: false};
+    c.xr.stop('returning_home');
+    c.held?.clear();
+    for (const source of ['pad', 'keys', 'sticks']) c.setInput(source, 0, 0, 0);
+    if (c.moving) c.send([0, 0, 0]);
+    this.active = this.busy = true; this.status = this.error = null; c.emit();
     try {
-      const binding = this.controls.xr.binding;
-      if (binding) {
-        await this.controls.claim([binding.pose.key, binding.joy.key]);
-        if (this.controls.lease.status !== 'held') throw new Error('Could not acquire robot controls');
+      const binding = c.xr.binding;
+      const keys = [c.drive?.key, binding?.pose?.key, binding?.joy?.key].filter(Boolean);
+      if (keys.length) {
+        await c.claim(keys);
+        if (c.lease.status !== 'held') throw new Error('Could not acquire robot controls');
       }
-      if (this.cancelled || !this.controls.armed || provider.id !== this.provider?.id) return;
-      this.status = await this.call(provider, 'home_arms');
-      if (!this.cancelled) this.controls.app.toast('Returning arms home. Re-enable tracking afterward.', 'info');
-    } catch (error) { this.error = error.message; this.controls.app.toast(`Arm home: ${error.message}`, 'danger'); }
-    finally {
-      this.busy = false;
-      // STOP may have raced a pending home request: cancel again after its response.
-      if (this.cancelled) await this.cancel(provider);
-      else if (provider.id === this.provider?.id) await this.refresh(provider);
-      this.controls.emit();
+      if (this.request !== request || request.cancelled || !this.canSend) return;
+      // Cancel only a routine this client started. The provider remains
+      // authoritative if Home interrupts a different source of motion.
+      if (c.contextual?.owned || c.contextual?.pending) {
+        await c.contextual.disarm('Returning arms home');
+        if (this.request !== request || request.cancelled || !this.canSend) return;
+      }
+      request.sent = true;
+      const result = await this.call(request, 'home_arms');
+      request.id = result?.id;
+      if (this.request !== request || request.cancelled) return;
+      this.status = result;
+      if (['blocked', 'rejected', 'failed', 'cancelled'].includes(result?.state)) {
+        this.active = false;
+        this.error = result.reason || result.detail || 'Arm return unavailable';
+        c.app.toast(this.error, 'warn');
+      }
+    } catch (error) {
+      if (this.request === request && !request.cancelled) {
+        this.error = error.message; c.app.toast('Arm home: ' + error.message, 'danger');
+        if (!request.sent) this.active = false;
+      }
+    } finally {
+      if (this.request === request) {
+        this.busy = false;
+        // A stop can race a pending command. Stop that request again after it is acknowledged.
+        if (!request.sent) this.active = false;
+        else if (request.cancelled) await this.cancel();
+        else if (this.active) await this.refresh(request);
+        c.emit();
+      }
     }
   }
-  async cancel(provider = this.provider) {
-    if (!provider || (!this.active && !this.busy)) return;
-    this.cancelled = true; clearTimeout(this.timer);
-    try { this.status = await this.call(provider, 'cancel_arm_home'); if (!this.busy) this.active = false; }
-    catch (error) { this.error = `Cancel unconfirmed: ${error.message}`; }
+
+  async cancel() {
+    const request = this.request;
+    if (!request || (!this.active && !this.busy)) return;
+    request.cancelled = true; clearTimeout(this.timer);
+    if (!request.sent) { this.active = false; this.controls.emit(); return; }
+    // A provider with execution IDs can safely target just our own return.
+    // Wait for that ID while the start acknowledgement is still in flight.
+    if (!request.id && this.busy && acceptsExecutionId(request.provider)) {
+      this.controls.emit();
+      return;
+    }
+    try {
+      const result = await this.call(request, 'cancel_arm_home');
+      if (this.request !== request) return;
+      this.status = result;
+      if (!this.busy) this.active = false;
+    } catch (error) {
+      if (this.request === request) this.error = 'Cancel unconfirmed: ' + error.message;
+    }
     this.controls.emit();
   }
-  async refresh(provider = this.provider) {
-    if (provider.id !== this.provider?.id || !this.active || this.cancelled) return;
+
+  async refresh(request) {
+    if (this.request !== request || request.cancelled || !this.active) return;
     try {
-      const status = await this.call(provider, 'get_arm_home_status');
-      if (provider.id !== this.provider?.id) return;
+      const status = await this.call(request, 'get_arm_home_status');
+      if (this.request !== request || request.cancelled) return;
+      this.error = null;
       this.status = status;
-      this.active = status.state === 'moving';
-    } catch (error) { this.error = error.message; }
+      const current = !request.id || status.id === request.id;
+      this.active = status.state === 'moving' && current;
+      if (current && status.state === 'reached') this.controls.app.toast('Arms home', 'info');
+      if (!this.active && status.reason) {
+        this.error = status.reason; this.controls.app.toast(this.error, 'warn');
+      }
+    } catch (error) {
+      if (this.request !== request || request.cancelled) return;
+      this.error = error.message;
+    }
     this.controls.emit();
-    if (this.active && !this.cancelled) this.timer = setTimeout(() => this.refresh(provider), 1000);
+    if (this.active && !request.cancelled) this.timer = setTimeout(() => this.refresh(request), 500);
   }
 }

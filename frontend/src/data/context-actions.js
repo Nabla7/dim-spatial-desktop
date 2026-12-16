@@ -295,7 +295,7 @@ export class ContextActions extends EventTarget {
     // A repeat may need to approach the same object from a different
     // starting state. Keep that step in the recipe, off the manual
     // controls when this exact pickup is already in reach.
-    const options = this.options;
+    const options = this.options.filter(o => !(o.operator_rpc === 'home_arms' && this.controls.armHome?.provider));
     const direct = options.filter(o => !o.reason && o.verb === 'pick' && o.via?.verb === 'approach');
     return groupOffers(options.filter(o => o.verb !== 'approach' || !direct.some(p => sameStep(p.via, o))), this.selected);
   }
@@ -577,8 +577,9 @@ export class ContextActions extends EventTarget {
     }
     if (this.owned) {
       this.interruption = {id: this.owned.id, reason};
-      void this.cancel(this.owned.id);
+      const {id} = this.owned;
+      this.owned = null;
+      return this.cancel(id);
     }
-    this.owned = null;
   }
 }

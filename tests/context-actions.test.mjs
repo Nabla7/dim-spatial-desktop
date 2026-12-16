@@ -955,3 +955,14 @@ test('direct pickup wins over its line-up even when the surface has another ID',
   x(); await tick();
   assert.deepEqual(calls.map(c => c.kwargs),[{verb:'pick',target:'bin',revision:'r1'}]);
 });
+
+test('a dedicated Home control replaces only its equivalent manual shortcut', t => {
+  const {controls, model, post} = setup(t);
+  const recover = {...action('recover', 'place', 'empty', 'empty'), operator_rpc: 'home_arms'};
+  const other = action('recover', 'elsewhere', 'empty', 'empty');
+  post({...menu, context: {...menu.context, offers: [recover, other]}});
+  assert.deepEqual(model.choices, [recover, other]);
+  controls.armHome.discover([{id: 'motion', rpcs: ['home_arms', 'cancel_arm_home', 'get_arm_home_status'].map(name => ({name}))}]);
+  assert.deepEqual(model.choices, [other]);
+  assert.equal(model.context.offers.length, 2);
+});

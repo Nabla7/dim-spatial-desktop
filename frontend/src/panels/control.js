@@ -196,12 +196,6 @@ export function openControl(app, {compact = false} = {}) {
     const headsetLabel = xr.binding?.body ? 'HEADSET' : 'HEADSET ARMS';
     ui.button(area.cutTop(48, 12), xr.busy ? 'CONNECTING…' : xr.enabled ? `STOP ${headsetLabel}` : `ENABLE ${headsetLabel}`,
       () => owns ? xr.stop() : xr.start(), {id: 'xr:enable', enabled: owns || (controls.armed && xr.inputActive), tone: owns ? 'warn' : 'primary', on: owns, size: SIZE.sm});
-    const home = controls.armHome;
-    if (home.provider) {
-      ui.button(area.cutTop(48, 8), home.active ? 'CANCEL RETURN HOME' : 'RETURN ARMS HOME',
-        () => home.active ? home.cancel() : home.start(), {id: 'arms:home', enabled: home.active || (controls.armed && !home.busy), tone: home.active ? 'warn' : 'primary', size: SIZE.sm,
-          sub: home.error || (home.active ? 'Moving · tracking paused' : home.status?.state === 'reached' ? 'Home reached · enable headset arms to resume' : 'Pauses tracking · keep arm paths clear · torso stays put')});
-    }
     const note = !controls.armed ? 'Arm the controls first.' : !xr.inputActive ? (app.nativeInput?.available ? app.nativeInput.reason : 'Enter VR or MIXED to use tracked controllers.') :
       xr.error || (xr.busy ? `Connecting: ${xr.startupStage || 'starting'}…` : null) || (!xr.enabled ? 'Enable to select headset input for the robot.' : 'Headset input selected. Use the backend controls described below.');
     const used = ui.wrap(note, new Rect(area.x, area.y, area.w, 0), {size: SIZE.sm, color: ui.tone(xr.error ? 'danger' : 'muted'), maxLines: 3});
@@ -387,16 +381,24 @@ export function openControl(app, {compact = false} = {}) {
     if (!app.blueprint.running) { ui.empty(content, 'No blueprint is running.', 'Its controls appear here when one is.'); return; }
     const top = content.cutTop(52, 12);
     ui.button(top.cutRight(150, 10), 'E-STOP', () => controls.stop(), {id: 'stop', icon: 'stop', tone: 'danger', on: true});
-    const label = compact ? 'DISARM INPUT' : 'ARMED · press to disable input';
-    ui.button(top, armed ? label : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
+    const home = controls.armHome;
+    if (home?.provider) {
+      const returning = home.active;
+      ui.button(top.cutRight(returning ? 137 : 114, 10), returning ? 'CANCEL HOME' : 'HOME',
+        () => returning ? home.cancel() : home.start(), {id: 'arms:home', enabled: returning || home.enabled,
+          icon: returning ? null : 'home', tone: returning ? 'warn' : 'primary', size: SIZE.xs});
+    }
+    const label = compact && home?.provider ? 'DISARM'
+      : compact || home?.provider ? 'DISARM INPUT' : 'ARMED · press to disable input';
+    ui.button(top, armed ? label : home?.provider ? 'ARM INPUT' : 'ARM THE CONTROLS', () => controls.arm(!armed), {id: 'arm', tone: armed ? 'warn' : 'primary', on: armed, icon: armed ? 'warn' : null, enabled: controls.any && !controls.estopLatched});
     if (compact) {
       const task = controls.tasks.tasks.find(t => t.error || t.value?.fault_reason) || controls.tasks.tasks[0];
-      const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || controls.blocked;
+      const fault = controls.estopStatus || controls.tasks.error || task?.error || task?.value?.fault_reason || home?.error || controls.blocked;
       const mode = task?.value?.control_state || task?.value?.state;
       const tracker = typeof task?.value?.tracker === 'string' ? words(task.value.tracker) : '';
       const output = taskOutput(task?.value);
       const hints = [tracker || (mode && words(mode).toUpperCase()), output, controls.xr.ownsInputs ? 'Headset' : ''].filter(Boolean);
-      const info = hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
+      const info = home?.message || hints.join('  ·  ') || (armed ? 'Use the highlighted action or expand controls' : 'Expand for tasks and drive controls');
       const actions = controls.contextual.available;
       const status = actions ? content.cutTop(40, 5) : content;
       const screens = actions && !fault && cameraScreens(app);
@@ -407,6 +409,10 @@ export function openControl(app, {compact = false} = {}) {
     }
     if (controls.estopStatus) {
       const used = ui.wrap(controls.estopStatus, new Rect(content.x, content.y, content.w, 0), {size: SIZE.xs, color: ui.tone('danger'), maxLines: 4});
+      content.cutTop(used + 8, 0);
+    }
+    if (home?.message) {
+      const used = ui.wrap(home.message, new Rect(content.x, content.y, content.w, 0), {size: SIZE.xs, color: ui.tone(home.error ? 'warn' : 'primary'), maxLines: 3});
       content.cutTop(used + 8, 0);
     }
     const confirmingRestart = state.restartAt !== null && performance.now() - state.restartAt < 3000;
