@@ -114,6 +114,12 @@ const meshCache = {
 
 const TRIANGLE_BUDGET = /OculusBrowser|Quest|Pico|Android/i.test(navigator.userAgent) ? 600_000 : 8_000_000;
 
+// A blueprint can announce many USD bodies at once. Each conversion holds an
+// HTTP connection while the server serializes its work. Share three slots
+// across layers so an operator RPC doesn't queue behind the whole scene.
+const usdWaiters = [];
+let usdActive = 0;
+
 export class RobotLayer extends Layer {
   constructor(layers, {files, request, hardware = false}) {
     super(layers, {kind: 'robot', label: 'Robot model', topic: files, glyph: 'robot'});
@@ -221,6 +227,18 @@ export class RobotLayer extends Layer {
     this.touch();
   }
 
+  async usdTransfer(generation, send) {
+    if (usdActive >= 3) await new Promise(resolve => usdWaiters.push(resolve));
+    else usdActive++;
+    try {
+      if (this.generation === generation) return await send();
+    } finally {
+      // Hand off the slot directly. A hidden or replaced layer skips its turn.
+      if (usdWaiters.length) usdWaiters.shift()();
+      else usdActive--;
+    }
+  }
+
   resetUsd() {
     this.generation++;
     this.usdLoading = false;
@@ -247,7 +265,7 @@ export class RobotLayer extends Layer {
       this.lastFile = performance.now();
       const generation = this.generation;
       asset.uploading = true;
-      gateway.liveModel.asset(this.usdId, asset.key, file.data).then(() => {
+      this.usdTransfer(generation, () => gateway.liveModel.asset(this.usdId, asset.key, file.data)).then(() => {
         if (generation !== this.generation) return;
         this.usdAssets.delete(file.uri);
         if (!this.usdAssets.size) this.loadUsd(() => gateway.liveModel.build(this.usdId));
@@ -284,7 +302,7 @@ export class RobotLayer extends Layer {
     this.usdLoading = true;
     this.detail = 'Loading USD model';
     try {
-      const model = await prepare();
+      const model = await this.usdTransfer(generation, prepare);
       if (generation !== this.generation) return;
       this.usdId = model.id;
       if (!model.ready) {
@@ -301,7 +319,7 @@ export class RobotLayer extends Layer {
         this.detail = 'Camera frame only'; this.layers.emit();
         return;
       }
-      const gltf = await new GLTFLoader().loadAsync(gateway.liveModel.file(model.id));
+      const gltf = await this.usdTransfer(generation, () => new GLTFLoader().loadAsync(gateway.liveModel.file(model.id)));
       if (generation !== this.generation) return;
       const meshes = [];
       gltf.scene.traverse(child => { if (child.isMesh) meshes.push(child); });

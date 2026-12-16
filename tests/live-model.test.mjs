@@ -151,7 +151,7 @@ test('a camera without a housing completes once and never requests a missing GLB
   const file = t.mock.method(gateway.liveModel, 'file', () => 'missing.glb');
   layer.pending.set('root.usda', 100);
   layer.receive(assetReply('root.usda'));
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   for (let i = 0; i < 6; i++) {
     tick(2600); layer.pump();
     layer.receive(assetReply('root.usda'));
@@ -166,6 +166,51 @@ test('a camera without a housing completes once and never requests a missing GLB
 
 const incomplete = n => ({id: 'room', ready: false,
   assets: Array.from({length: n}, (_, i) => ({name: 'tex' + i, key: 'id' + i}))});
+
+test('simultaneous live models leave HTTP connections for controls, including on failure or a hidden layer', async t => {
+  const layers = Array.from({length: 8}, () => loadingLayer(t).layer);
+  const started = [], pending = [];
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(gateway.liveModel, 'prepare', ([id]) => new Promise((resolve, reject) => {
+    started.push(id);
+    pending.push({resolve, reject});
+  }));
+  for (const [id, layer] of layers.entries()) layer.receive({uri: 'root.usda', data: new Uint8Array([id])});
+  assert.deepEqual(started, [0, 1, 2]);
+  layers[4].stop();
+  pending.shift().reject(Error('upload failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  assert.match(layers[0].detail, /upload failed/);
+  while (pending.length) {
+    assert.ok(pending.length <= 3);
+    pending.shift().resolve({id: 'sensor', ready: true, frames: [], cameraOnly: true});
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(started, [0, 1, 2, 3, 5, 6, 7]);
+  assert.equal(layers[4].model, null);
+  for (const i of started.slice(1)) assert.ok(layers[i].model.cameraOnly);
+});
+
+test('USD assets share the model transfer limit and cannot trigger a build after stop', async t => {
+  const {layer} = loadingLayer(t);
+  const waiting = [];
+  const asset = t.mock.method(gateway.liveModel, 'asset', () => new Promise(resolve => waiting.push(resolve)));
+  const build = t.mock.method(gateway.liveModel, 'build', async () => ({ready: true, cameraOnly: true}));
+  await layer.loadUsd(async () => incomplete(3));
+  for (const file of ['tex0', 'tex1', 'tex2']) layer.receive(assetReply(file));
+  assert.equal(asset.mock.callCount(), 3);
+  const next = loadingLayer(t).layer;
+  const prepare = t.mock.method(gateway.liveModel, 'prepare', async () => ({ready: true, cameraOnly: true}));
+  next.receive(assetReply('root.usda'));
+  assert.equal(prepare.mock.callCount(), 0);
+  layer.stop();
+  for (const finish of waiting) finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(build.mock.callCount(), 0);
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.ok(next.model.cameraOnly);
+});
 
 test('missing USD dependencies stay retryable and complete one build after late and duplicate replies', async t => {
   const {layer, requests, tick} = loadingLayer(t);
